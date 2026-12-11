@@ -55,7 +55,17 @@ The application image is written to `outputs/squeezelite-dual-oled.bin`. The bui
 | `i2c_config` | `sda=8,scl=9,port=1,speed=100000` |
 | `display_config` | `I2C,driver=SSD1306,width=128,height=64,address=60,stereo_oled` |
 
-Keep the audio process enabled for AirPlay. An LMS server is optional.
+### AirPlay without an LMS server
+
+Keep `autoexec` and `enable_airplay` set to `1`. In the web panel's NVS Editor, append `-s -disable` to the existing `autoexec1` command, save the setting, and reboot. Preserve your existing output options and device name. If the command already contains an `-s` server option, replace that option and its argument with `-s -disable`.
+
+Example:
+
+```sh
+squeezelite -o I2S -b 500:2000 -d all=info -C 30 -W -n squeezelite-airplay -s -disable
+```
+
+This keeps the audio process running with AirPlay enabled and skips the LMS connection. Use this setting for an AirPlay-only receiver. In one pause test, the audio process exited and the firmware logged `Rebooting in 60 sec` while Wi-Fi remained connected. The issue has not recurred in initial testing with LMS disabled. A sender may still close its AirPlay session during a long pause.
 
 ## Upstream and licensing
 
