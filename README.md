@@ -6,6 +6,10 @@ A small AirPlay receiver built around an ESP32-S3 N16R8, a PCM5102A DAC, and two
 
 *Design mockup. The actual OLEDs render the interface in monochrome.*
 
+![Assembled ESP32 AirPlay receiver showing the cassette display and stereo level meters](docs/assembled-receiver.webp)
+
+*The assembled receiver playing music, with the cassette on the left OLED and stereo level meters on the right.*
+
 ## Wiring
 
 ```mermaid
