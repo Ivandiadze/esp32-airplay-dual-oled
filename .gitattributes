@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.txt text eol=lf
+work/sq1779/components/display/stereo_oled_cyrillic.h -text

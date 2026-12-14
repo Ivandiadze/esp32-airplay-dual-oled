@@ -41,9 +41,13 @@ void stereo_oled_samples(const void *samples, size_t frames, bool wide)
     portEXIT_CRITICAL(&level_lock);
 }
 
+static bool attach_meter(void);
+
 static void meter_task(void *arg)
 {
     struct GDS_Device *screen = arg;
+    while (!attach_meter()) vTaskDelay(pdMS_TO_TICKS(5000));
+    __atomic_store_n(&enabled, true, __ATOMIC_RELAXED);
     unsigned bar[2] = {0, 0}, hold[2] = {0, 0}, delay[2] = {0, 0};
     TickType_t next = xTaskGetTickCount();
     for (;;) {
@@ -90,18 +94,28 @@ static void meter_task(void *arg)
             }
         }
         GDS_Update(screen);
+        if ((TickType_t)(xTaskGetTickCount() - next) >= pdMS_TO_TICKS(50))
+            next = xTaskGetTickCount();
         vTaskDelayUntil(&next, pdMS_TO_TICKS(50));
     }
 }
 
 bool stereo_oled_start(void)
 {
+    return xTaskCreate(meter_task, "stereo_oled", 3072, &meter_screen, 2, NULL) == pdPASS;
+}
+
+static bool attach_meter(void)
+{
     if (!GDS_I2CInit(I2C_NUM_0, 10, 11, 100000)) {
         ESP_LOGW("stereo_oled", "Could not initialize right OLED bus");
         return false;
     }
     i2c_cmd_handle_t probe = i2c_cmd_link_create();
-    if (!probe) return false;
+    if (!probe) {
+        i2c_driver_delete(I2C_NUM_0);
+        return false;
+    }
     esp_err_t result = i2c_master_start(probe);
     if (result == ESP_OK) result = i2c_master_write_byte(probe, 0x3c << 1, true);
     if (result == ESP_OK) result = i2c_master_stop(probe);
@@ -115,12 +129,13 @@ bool stereo_oled_start(void)
 
     // GDS_AutoDetect reuses the primary display's static device.
     struct GDS_Device *screen = SSD1306_Detect("SSD1306", &meter_screen);
-    if (!screen || !GDS_I2CAttachDevice(screen, 128, 64, 0x3c, -1, -1)) return false;
+    if (!screen || !GDS_I2CAttachDevice(screen, 128, 64, 0x3c, -1, -1)) {
+        i2c_driver_delete(I2C_NUM_0);
+        return false;
+    }
     GDS_SetFont(screen, &Font_line_2);
-    bool started = xTaskCreate(meter_task, "stereo_oled", 3072, screen, 2, NULL) == pdPASS;
-    __atomic_store_n(&enabled, started, __ATOMIC_RELAXED);
-    if (started) ESP_LOGI("stereo_oled", "Right OLED ready on I2C0 GPIO10/11 at 0x3c");
-    return started;
+    ESP_LOGI("stereo_oled", "Right OLED ready on I2C0 GPIO10/11 at 0x3c");
+    return true;
 }
 
 static void reel(struct GDS_Device *screen, int x, unsigned frame)

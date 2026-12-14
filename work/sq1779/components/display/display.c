@@ -99,7 +99,12 @@ void display_init(char *welcome) {
 	char *config = config_alloc_get_str("display_config", CONFIG_DISPLAY_CONFIG, "N/A");
 	
 	int width = -1, height = -1, backlight_pin = -1;
+	if (!config) return;
 	char *drivername = strstr(config, "driver");
+	if (!drivername) {
+		free(config);
+		return;
+	}
 
 	PARSE_PARAM(config, "width", '=', width);
 	PARSE_PARAM(config, "height", '=', height);
@@ -125,9 +130,12 @@ void display_init(char *welcome) {
 				
 			PARSE_PARAM(config, "address", '=', address);
 				
-			init = true;
-			GDS_I2CInit( i2c_system_port, -1, -1, i2c_system_speed ) ;
-			GDS_I2CAttachDevice( display, width, height, address, RST_pin, backlight_pin );
+			init = GDS_I2CInit(i2c_system_port, -1, -1, i2c_system_speed) &&
+			       GDS_I2CAttachDevice(display, width, height, address, RST_pin, backlight_pin);
+			if (!init) {
+				ESP_LOGW(TAG, "Display unavailable");
+				display = NULL;
+			}
 		
 			ESP_LOGI(TAG, "Display is I2C on port %u", address);
 		} else if (strcasestr(config, "SPI") && spi_system_host != -1) {
@@ -167,14 +175,21 @@ void display_init(char *welcome) {
 		GDS_TextPos(display, GDS_FONT_DEFAULT, GDS_TEXT_CENTERED, GDS_TEXT_CLEAR | GDS_TEXT_UPDATE, welcome);
 		cassette_enabled = strcasestr(config, "stereo_oled") &&
 			i2c_system_port == 1 && GDS_GetWidth(display) == 128 &&
-			GDS_GetHeight(display) == 64 && stereo_oled_start();
+			GDS_GetHeight(display) == 64;
+		if (cassette_enabled && !stereo_oled_start())
+			ESP_LOGW(TAG, "Right display task unavailable, keeping cassette");
 
 		// start the task that will handle scrolling & counting
 		displayer.mutex = xSemaphoreCreateMutex();
+		if (!displayer.mutex) {
+			display = NULL;
+			free(config);
+			return;
+		}
 		displayer.by = 2;
 		displayer.pause = 3600;
 		displayer.speed = 33;
-		displayer.task = xTaskCreateStatic( (TaskFunction_t) displayer_task, "common_displayer", DISPLAYER_STACK_SIZE, NULL, ESP_TASK_PRIO_MIN + 1, xStack, &xTaskBuffer);
+
 		
 		// set lines for "fixed" text mode
 		GDS_TextSetFontAuto(display, 1, GDS_FONT_LINE_1, -3);
@@ -183,14 +198,21 @@ void display_init(char *welcome) {
 		displayer.metadata_config = config_alloc_get(NVS_TYPE_STR, "metadata_config");
 		
 		// leave room for artwork is display is horizontal-style
-		if (strcasestr(displayer.metadata_config, "artwork")) {
+		if (displayer.metadata_config && strcasestr(displayer.metadata_config, "artwork")) {
 			displayer.artwork.enable = true;
 			displayer.artwork.fit = true;
 			if (height <= 64 && width > height * 2) displayer.artwork.offset = width - height - ARTWORK_BORDER;
 			PARSE_PARAM(displayer.metadata_config, "artwork", ':', displayer.artwork.fit);
 		}	
         
-        // and finally register ourselves to power off upon deep sleep
+        displayer.task = xTaskCreateStatic((TaskFunction_t)displayer_task, "common_displayer", DISPLAYER_STACK_SIZE, NULL, ESP_TASK_PRIO_MIN + 1, xStack, &xTaskBuffer);
+		if (!displayer.task) {
+			vSemaphoreDelete(displayer.mutex);
+			display = NULL;
+			free(config);
+			return;
+		}
+		// and finally register ourselves to power off upon deep sleep
         services_sleep_setsuspend(display_sleep);
 	}
 	
@@ -224,11 +246,13 @@ static void displayer_task(void *args) {
 					GDS_SetFont(display, &Font_droid_sans_mono_7x13);
 					GDS_FontDrawString(display, 2, 4, "WI-FI SETUP", GDS_COLOR_WHITE);
 					GDS_FontDrawString(display, 2, 24, ssid ? ssid : "squeezelite", GDS_COLOR_WHITE);
-					GDS_FontDrawString(display, 2, 44, "192.168.4.1", GDS_COLOR_WHITE);
+					char *ip = config_alloc_get(NVS_TYPE_STR, "ap_ip_address");
+					GDS_FontDrawString(display, 2, 44, ip && *ip ? ip : "192.168.4.1", GDS_COLOR_WHITE);
+					free(ip);
 					GDS_Update(display);
 					free(ssid);
 					wifi_screen = true;
-				}
+				} else GDS_Update(display);
 				vTaskDelay(pdMS_TO_TICKS(100));
 				continue;
 			}
@@ -239,8 +263,8 @@ static void displayer_task(void *args) {
 			}
 			char title[SCROLLABLE_SIZE + 1];
 			xSemaphoreTake(displayer.mutex, portMAX_DELAY);
-			bool active = displayer.state != DISPLAYER_DOWN &&
-			               strcmp(displayer.header, "AIRPLAY") == 0;
+			bool active = strcmp(displayer.header, "AIRPLAY") == 0;
+			if (displayer.state == DISPLAYER_DOWN) cassette_frame = title_frame = 0;
 			bool playing = displayer.state == DISPLAYER_ACTIVE && displayer.timer;
 			TickType_t now = xTaskGetTickCount();
 			if (active && playing) {
@@ -499,6 +523,11 @@ void displayer_timer(enum displayer_time_e mode, int elapsed, int duration) {
 
 	if (displayer.timer) displayer.tick = xTaskGetTickCount();
 	if (elapsed >= 0) displayer.elapsed = elapsed / 1000;	
+	if (cassette_enabled && strcmp(displayer.header, "AIRPLAY") == 0) {
+		// The cassette task owns the display and its current font.
+		xSemaphoreGive(displayer.mutex);
+		return;
+	}
 	if (duration > 0) {
 		displayer.duration.visible = true;
 		displayer.duration.value = duration / 1000;
@@ -565,6 +594,15 @@ void displayer_control(enum displayer_cmd_e cmd, ...) {
 		display_bus(&displayer, DISPLAY_BUS_GIVE);
 		break;		
 	case DISPLAYER_SHUTDOWN:
+		if (cassette_enabled && strcmp(displayer.header, "AIRPLAY") == 0) {
+			displayer.timer = false;
+			displayer.state = DISPLAYER_DOWN;
+			displayer.elapsed = 0;
+			displayer.string[0] = '\0';
+			displayer.cassette_metadata_revision++;
+			display_bus(&displayer, DISPLAY_BUS_GIVE);
+			break;
+		}
 		// let the task self-suspend (we might be doing i2c_write)
 		GDS_SetTextWidth(display, 0);
 		displayer_artwork(NULL);

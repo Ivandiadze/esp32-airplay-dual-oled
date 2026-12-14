@@ -53,7 +53,6 @@
 #if CONFIG_IDF_TARGET_ESP32S3
 enum wifi_indicator { WIFI_BLUE, WIFI_RED, WIFI_GREEN };
 static enum wifi_indicator wifi_color = WIFI_BLUE;
-static bool wifi_setup;
 static bool wifi_setup_attempt;
 
 static void wifi_indicator_state(nm_state_t state, int sub_state) {
@@ -63,8 +62,7 @@ static void wifi_indicator_state(nm_state_t state, int sub_state) {
 		if (sub_state == WIFI_CONFIGURING_STATE && wifi_setup_attempt)
 			color = WIFI_RED;
 		wifi_setup_attempt = sub_state == WIFI_CONFIGURING_CONNECT_STATE;
-		if (sub_state == WIFI_CONFIGURING_CONNECT_SUCCESS_STATE)
-			color = WIFI_GREEN;
+		// Stay cyan until setup has actually closed.
 	} else if (state == NETWORK_WIFI_ACTIVE_STATE) {
 		if (sub_state == WIFI_CONNECTED_STATE) color = WIFI_GREEN;
 		if (sub_state == WIFI_LOST_CONNECTION_STATE ||
@@ -72,7 +70,6 @@ static void wifi_indicator_state(nm_state_t state, int sub_state) {
 		    sub_state == WIFI_USER_DISCONNECTED_STATE) color = WIFI_RED;
 	}
 	__atomic_store_n(&wifi_color, color, __ATOMIC_RELAXED);
-	__atomic_store_n(&wifi_setup, setup, __ATOMIC_RELAXED);
 	displayer_wifi_setup(setup && color != WIFI_GREEN);
 }
 
@@ -122,10 +119,8 @@ static void wifi_panel_task(void *arg) {
 				pressed_at = now;
 			} else if (now - pressed_at >= pdMS_TO_TICKS(5000)) {
 				armed = false;
-				if (!__atomic_load_n(&wifi_setup, __ATOMIC_RELAXED)) {
-					ESP_LOGI("wifi_panel", "BOOT held: opening Wi-Fi setup");
-					network_async_configure();
-				}
+				ESP_LOGI("wifi_panel", "BOOT held: toggle Wi-Fi setup");
+				network_async_configure();
 			}
 		}
 		vTaskDelay(pdMS_TO_TICKS(50));
@@ -231,24 +226,16 @@ bool is_network_connected(){
 	return bNetworkConnected;
 }
 void cb_connection_got_ip(nm_state_t new_state, int sub_state){
-	const char *hostname;
-	static ip4_addr_t ip;
-	tcpip_adapter_ip_info_t ipInfo; 
-	network_get_ip_info(&ipInfo);
-	if (ip.addr && ipInfo.ip.addr != ip.addr) {
-		ESP_LOGW(TAG, "IP change, need to reboot");
-		if(!wait_for_commit()){
-			ESP_LOGW(TAG,"Unable to commit configuration. ");
-		}
-		esp_restart();
-	}
-
-	// initializing mDNS
+	const char *hostname = NULL;
+	// The receiver accepts only connections to the current station address.
+	// Keep mDNS running across DHCP renewals instead of restarting the board.
+	static bool mdns_ready;
 	network_get_hostname(&hostname);
-    mdns_init();
-    mdns_hostname_set(hostname);
+	if (!mdns_ready) mdns_ready = mdns_init() == ESP_OK;
+	if (mdns_ready && hostname) mdns_hostname_set(hostname);
 	
-	ESP_LOGI(TAG, "Network connected and mDNS initialized with %s", hostname);
+	if (mdns_ready) ESP_LOGI(TAG, "Network connected, mDNS host %s", hostname ? hostname : "(default)");
+	else ESP_LOGW(TAG, "Network connected, mDNS initialization failed");
 
 	messaging_post_message(MESSAGING_INFO,MESSAGING_CLASS_SYSTEM,"Network connected");
 	xEventGroupSetBits(network_event_group, CONNECTED_BIT);
@@ -543,11 +530,7 @@ void app_main()
 		network_register_state_callback(NETWORK_WIFI_ACTIVE_STATE, -1, "wifi_panel", wifi_indicator_state);
 		network_register_state_callback(NETWORK_WIFI_CONFIGURING_ACTIVE_STATE, -1, "wifi_panel", wifi_indicator_state);
 #endif
-		network_start();
-#if CONFIG_IDF_TARGET_ESP32S3
-		if (xTaskCreate(wifi_panel_task, "wifi_panel", 3072, NULL, 2, NULL) != pdPASS)
-			ESP_LOGW("wifi_panel", "Could not start BOOT/RGB task");
-#endif
+
 		MEMTRACE_PRINT_DELTA();
 		network_register_state_callback(NETWORK_WIFI_ACTIVE_STATE,WIFI_CONNECTED_STATE, "cb_connection_got_ip", &cb_connection_got_ip);
 		network_register_state_callback(NETWORK_ETH_ACTIVE_STATE,ETH_ACTIVE_CONNECTED_STATE, "cb_connection_got_ip",&cb_connection_got_ip);
@@ -558,6 +541,11 @@ void app_main()
 		network_register_state_callback(NETWORK_INITIALIZING_STATE,-1, "handle_ap_connect", &handle_ap_connect);
 		network_register_state_callback(NETWORK_ETH_ACTIVE_STATE,ETH_ACTIVE_LINKDOWN_STATE, "handle_network_up", &handle_network_up);
 		network_register_state_callback(NETWORK_WIFI_ACTIVE_STATE,WIFI_INITIALIZING_STATE, "handle_network_up", &handle_network_up);
+		network_start();
+#if CONFIG_IDF_TARGET_ESP32S3
+		if (xTaskCreate(wifi_panel_task, "wifi_panel", 3072, NULL, 2, NULL) != pdPASS)
+			ESP_LOGW("wifi_panel", "Could not start BOOT/RGB task");
+#endif
 		MEMTRACE_PRINT_DELTA();	
 	}
 	MEMTRACE_PRINT_DELTA_MESSAGE("Starting Console");

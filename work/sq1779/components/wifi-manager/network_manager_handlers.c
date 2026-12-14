@@ -517,6 +517,8 @@ static state_machine_result_t NETWORK_WIFI_ACTIVE_STATE_entry_handler(state_mach
 }
 static state_machine_result_t NETWORK_WIFI_ACTIVE_STATE_handler(state_machine_t* const State_Machine) {
     HANDLE_GLOBAL_EVENT(State_Machine);
+    if (State_Machine->Event == EN_CONFIGURE)
+        return local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE], __FUNCTION__);
     network_handler_print(State_Machine,true);
     state_machine_result_t result = EVENT_UN_HANDLED;
     switch (State_Machine->Event)
@@ -626,6 +628,11 @@ static state_machine_result_t NETWORK_WIFI_CONFIGURING_ACTIVE_STATE_entry_handle
 }
 static state_machine_result_t NETWORK_WIFI_CONFIGURING_ACTIVE_STATE_handler(state_machine_t* const State_Machine) {
     HANDLE_GLOBAL_EVENT(State_Machine);
+    if (State_Machine->Event == EN_CONFIGURE) {
+        if (network_wifi_get_known_count() > 0)
+            return local_traverse_state(State_Machine, &Wifi_Active_State[WIFI_CONNECTING_STATE], __FUNCTION__);
+        return EVENT_HANDLED;
+    }
     network_handler_print(State_Machine,true);
     state_machine_result_t result = EVENT_HANDLED;
     switch (State_Machine->Event) {
@@ -657,6 +664,7 @@ static state_machine_result_t NETWORK_WIFI_CONFIGURING_ACTIVE_STATE_handler(stat
 }
 static state_machine_result_t NETWORK_WIFI_CONFIGURING_ACTIVE_STATE_exit_handler(state_machine_t* const State_Machine) {
     network_exit_handler_print(State_Machine, true);
+    network_set_timer(0, NULL);
     /* bring down DNS hijack */
     ESP_LOGD(TAG, " Stopping DNS.");
     dns_server_stop();    
@@ -673,12 +681,17 @@ static state_machine_result_t NETWORK_WIFI_CONFIGURING_ACTIVE_STATE_exit_handler
  */
 static state_machine_result_t WIFI_CONFIGURING_STATE_entry_handler(state_machine_t* const State_Machine) {
     network_handler_entry_print(State_Machine,true);
+    // Keep an unprovisioned receiver discoverable. With saved credentials
+    // give the phone a minute, then try the saved station again.
+    network_set_timer(network_wifi_get_known_count() > 0 ? 60000 : 0, "Retry saved station");
     NETWORK_EXECUTE_CB(State_Machine);
     network_handler_entry_print(State_Machine,false);
     return EVENT_HANDLED;
 }
 static state_machine_result_t WIFI_CONFIGURING_STATE_handler(state_machine_t* const State_Machine) {
     network_handler_print(State_Machine,true);
+    if (State_Machine->Event == EN_TIMER && network_wifi_get_known_count() > 0)
+        return local_traverse_state(State_Machine, &Wifi_Active_State[WIFI_CONNECTING_STATE], __FUNCTION__);
     HANDLE_GLOBAL_EVENT(State_Machine);
     network_handler_print(State_Machine,false);
     return EVENT_UN_HANDLED;
@@ -693,6 +706,7 @@ static state_machine_result_t WIFI_CONFIGURING_STATE_exit_handler(state_machine_
  * WIFI_CONFIGURING_CONNECT_STATE
  */
 static state_machine_result_t WIFI_CONFIGURING_CONNECT_STATE_entry_handler(state_machine_t* const State_Machine) {
+    network_set_timer(30000, "Join new station");
     network_t* const nm = (network_t *)State_Machine;
     network_handler_entry_print(State_Machine,true);
     network_start_stop_dhcp_client(nm->wifi_netif, true);
@@ -753,6 +767,8 @@ static state_machine_result_t WIFI_CONFIGURING_CONNECT_STATE_exit_handler(state_
 static state_machine_result_t WIFI_CONFIGURING_CONNECT_SUCCESS_STATE_entry_handler(state_machine_t* const State_Machine) {
     network_handler_entry_print(State_Machine,true);
     network_status_update_ip_info(UPDATE_CONNECTION_OK);
+    network_t *nm = (network_t *)State_Machine;
+    network_set_timer(nm->ap_duration_ms ? nm->ap_duration_ms : 100, "Access point teardown");
     ESP_LOGD(TAG, "Saving wifi configuration.");
     network_wifi_save_sta_config();
     NETWORK_EXECUTE_CB(State_Machine);
@@ -762,11 +778,14 @@ static state_machine_result_t WIFI_CONFIGURING_CONNECT_SUCCESS_STATE_entry_handl
 static state_machine_result_t WIFI_CONFIGURING_CONNECT_SUCCESS_STATE_handler(state_machine_t* const State_Machine) {
     network_handler_print(State_Machine,true);
     state_machine_result_t result = EVENT_HANDLED;
-    network_t* const nm = (network_t *)State_Machine;
+    HANDLE_GLOBAL_EVENT(State_Machine);
     switch (State_Machine->Event) {
-         case EN_UPDATE_STATUS:
-            network_status_update_basic_info();
-            network_set_timer(nm->ap_duration_ms,"Access point teardown"); // set a timer to tear down the AP mode
+        case EN_CONFIGURE:
+            // Finish immediately on a second long hold after obtaining an IP.
+            result = local_traverse_state(State_Machine, &Wifi_Active_State[WIFI_CONNECTED_STATE], __FUNCTION__);
+            break;
+        case EN_LOST_CONNECTION:
+            result = local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE], __FUNCTION__);
             break;
         case EN_TIMER:
             network_status_update_basic_info();
@@ -775,9 +794,7 @@ static state_machine_result_t WIFI_CONFIGURING_CONNECT_SUCCESS_STATE_handler(sta
         default:
             result= EVENT_UN_HANDLED;
     }
-    // Process global handler at the end, since we want to overwrite
-    // UPDATE_STATUS with our own logic above
-    HANDLE_GLOBAL_EVENT(State_Machine);
+
     network_handler_print(State_Machine,false);
     return result;
 }
@@ -816,10 +833,14 @@ static state_machine_result_t WIFI_CONNECTING_STATE_handler(state_machine_t* con
             // nothing to do here. Let's wait for IP address 
             break;
         case EN_TIMER:
-            // try connecting again.
-            // todo: implement multi-ap logic
-            ESP_LOGI(TAG, "Timer: %s ",STR_OR_ALT(nm->timer_tag,"Ethernet link not detected"));
-            network_connect_active_ssid(State_Machine);
+            if (nm->retries < WIFI_MANAGER_MAX_RETRY) {
+                nm->retries++;
+                network_connect_active_ssid(State_Machine);
+                network_set_timer(nm->STA_duration, "Retry station");
+            } else {
+                nm->retries = 0;
+                result = local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE], __FUNCTION__);
+            }
             break;
         case EN_LOST_CONNECTION:
             if(nm->event_parameters->disconnected_event->reason == WIFI_REASON_ASSOC_LEAVE || nm->event_parameters->disconnected_event->reason == WIFI_REASON_AUTH_EXPIRE || nm->event_parameters->disconnected_event->reason ==  WIFI_REASON_ASSOC_EXPIRE) {
@@ -827,7 +848,12 @@ static state_machine_result_t WIFI_CONNECTING_STATE_handler(state_machine_t* con
             }
             else if(nm->event_parameters->disconnected_event->reason != WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT) {
                 network_status_update_ip_info(UPDATE_FAILED_ATTEMPT);
-                result = local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE],__FUNCTION__);
+                if (nm->retries < WIFI_MANAGER_MAX_RETRY)
+                    network_set_timer(3000, "Retry station");
+                else {
+                    nm->retries = 0;
+                    result = local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE],__FUNCTION__);
+                }
             }
             break;
         default:
@@ -901,8 +927,9 @@ static state_machine_result_t WIFI_CONNECTING_NEW_STATE_exit_handler(state_machi
 static state_machine_result_t WIFI_CONNECTING_NEW_FAILED_STATE_entry_handler(state_machine_t* const State_Machine) {
     network_t* const nm = (network_t *)State_Machine;
     network_handler_entry_print(State_Machine,true);
-    if (nm->wifi_connected ) {
-        // Wifi was already connected to an existing access point. Restore connection
+    network_set_timer(nm->dhcp_timeout ? nm->dhcp_timeout : 15000, "Restore saved station");
+    if (network_wifi_get_known_count() > 0) {
+        // Wi-Fi was connected to an existing access point. Restore connection
         network_connect_active_ssid(State_Machine);      
     } 
   
@@ -926,7 +953,10 @@ static state_machine_result_t WIFI_CONNECTING_NEW_FAILED_STATE_handler(state_mac
         case EN_LOST_CONNECTION:
             network_status_update_ip_info(UPDATE_FAILED_ATTEMPT);
             messaging_post_message(MESSAGING_ERROR, MESSAGING_CLASS_SYSTEM, "Unable to fall back to previous access point.");
-            result = EVENT_HANDLED;
+            result = local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE], __FUNCTION__);
+            break;
+        case EN_TIMER:
+            result = local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE], __FUNCTION__);
             break;
 
         default:
@@ -952,8 +982,9 @@ static state_machine_result_t WIFI_CONNECTING_NEW_FAILED_STATE_exit_handler(stat
 static state_machine_result_t WIFI_CONNECTED_STATE_entry_handler(state_machine_t* const State_Machine) {
     network_t* const nm = (network_t *)State_Machine;
     network_handler_entry_print(State_Machine,true);
+    nm->retries = 0;
     nm->last_connected = esp_timer_get_time();
-    // cancel timeout pulse
+    // Cancel the pending retry after a confirmed IP.
     network_set_timer(0,NULL);
     ESP_LOGD(TAG, "Checking if wifi config changed.");
     if (network_wifi_sta_config_changed()) {
@@ -972,6 +1003,11 @@ static state_machine_result_t WIFI_CONNECTED_STATE_handler(state_machine_t* cons
     network_handler_print(State_Machine,true);
     state_machine_result_t result = EVENT_HANDLED;
     switch (State_Machine->Event) {
+        case EN_GOT_IP:
+            // DHCP can assign a new IP without a state transition.
+            network_status_update_ip_info(UPDATE_CONNECTION_OK);
+            NETWORK_EXECUTE_CB(State_Machine);
+            break;
         case EN_CONFIGURE:
             result = local_traverse_state(State_Machine, &Wifi_Configuring_State[WIFI_CONFIGURING_STATE], __FUNCTION__);
             break;
