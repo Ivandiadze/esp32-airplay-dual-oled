@@ -2,13 +2,9 @@
 
 A small AirPlay receiver built around an ESP32-S3 N16R8, a PCM5102A DAC, and two 128×64 SSD1306 displays. The left display shows track information, an animated cassette, and elapsed time. The right display shows separate left and right signal levels. The level meters read the audio before software volume attenuation.
 
-![Approved dual OLED design mockup](docs/display-design.png)
+![Dual OLED screen layouts for AirPlay 1.2.2](docs/display-design.png)
 
-*Design mockup. The actual OLEDs render the interface in monochrome.*
-
-![Assembled ESP32 AirPlay receiver showing the cassette display and stereo level meters](docs/assembled-receiver.webp)
-
-*The assembled receiver playing music, with the cassette on the left OLED and stereo level meters on the right.*
+*Display preview for firmware 1.2.2. The two SSD1306 panels each render 128 × 64 monochrome pixels.*
 
 ## Version 1.1.0
 
