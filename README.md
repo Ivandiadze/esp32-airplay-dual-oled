@@ -6,7 +6,13 @@ A small AirPlay receiver built around an ESP32-S3 N16R8, a PCM5102A DAC, and two
 
 *Display preview for firmware 1.2.2. The two SSD1306 panels each render 128 × 64 monochrome pixels.*
 
-[![Firmware 1.3.0](https://img.shields.io/badge/firmware-1.3.0-167d77)](https://github.com/Ivandiadze/esp32-airplay-dual-oled/releases/latest) · [Wiring](#wiring) · [First setup](#wi-fi-setup) · [Recovery](#password-recovery)
+[![Firmware 1.3.0](https://img.shields.io/badge/firmware-1.3.0-167d77)](#firmware-downloads) · [Wiring](#wiring) · [First setup](#wi-fi-setup) · [Recovery](#password-recovery)
+
+## Firmware downloads
+
+- [Update an existing receiver](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.0/airplay-1.3.0.bin) — `airplay-1.3.0.bin`
+- [Install on a blank board](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.0/airplay-1.3.0-factory.bin) — `airplay-1.3.0-factory.bin`
+- [SHA-256 checksums](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.0/SHA256SUMS.txt) — `SHA256SUMS.txt`
 
 ## Version 1.3.0
 
@@ -15,7 +21,7 @@ New receivers use a private setup network and a single phone form for the admin 
 ### Install over USB in a browser
 
 1. Check the [wiring](#wiring) and connect both displays before first use. This build targets the **ESP32-S3 N16R8** board shown in the diagram. Use one power source and a USB data cable.
-2. Download **airplay-1.3.0-factory.bin** from the [latest release](https://github.com/Ivandiadze/esp32-airplay-dual-oled/releases/latest). Compare its SHA-256 with **SHA256SUMS.txt**. The factory file includes the bootloader, partition table, OTA selector, Recovery and application.
+2. Download **airplay-1.3.0-factory.bin** from [Firmware downloads](#firmware-downloads). Compare its SHA-256 with **SHA256SUMS.txt**. The factory file includes the bootloader, partition table, OTA selector, Recovery and application.
 3. For a blank board, open [Espressif ESP Tool](https://espressif.github.io/esptool-js/) in desktop Chrome or Edge. Connect to the board's serial port. If needed, hold BOOT, tap RESET and release BOOT. Confirm the detected chip is ESP32-S3.
 4. In Program select the factory file as the only image, set address **0x0** and write it. Leave power connected until complete. Reset the board. A full factory write replaces firmware and can clear credentials. On a used board, back up first and erase the full chip only if intentionally starting over.
 5. Continue with [phone setup](#wi-fi-setup). No desktop tools are needed after flashing.
