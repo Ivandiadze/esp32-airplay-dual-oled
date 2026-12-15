@@ -42,6 +42,28 @@ const char *airplay_state_name(void) {
 static void set_state(const char *state) {
 	__atomic_store_n(&airplay_status, state, __ATOMIC_RELEASE);
 }
+extern const char *airplay_end_reason(void);
+extern uint32_t airplay_gain(void) __attribute__((weak));
+static const char *recent[12];
+static unsigned head,connections;
+static void record_event(const char *event){
+    unsigned index=__atomic_fetch_add(&head,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&recent[index%12],event,__ATOMIC_RELEASE);
+}
+unsigned airplay_reconnects(void){
+    unsigned n=__atomic_load_n(&connections,__ATOMIC_RELAXED);
+    return n?n-1:0;
+}
+void airplay_events(char *buf,size_t len){
+    *buf=0;
+    unsigned end=__atomic_load_n(&head,__ATOMIC_ACQUIRE);
+    for(unsigned i=end>12?end-12:0;i<end;i++){
+        const char *entry=__atomic_load_n(&recent[i%12],__ATOMIC_ACQUIRE);
+        if(!entry) continue;
+        if(*buf) strlcat(buf,", ",len);
+        strlcat(buf,entry,len);
+    }
+}
 static raop_cmd_vcb_t cmd_handler_chain;
 
 static void raop_volume_up(bool pressed) {
@@ -124,22 +146,29 @@ static bool cmd_handler(raop_event_t event, ...) {
 
 	// now handle events for display
 	switch(event) {
-	case RAOP_SETUP:
+	case RAOP_VOLUME:
+        record_event(airplay_gain && !airplay_gain()?"mute":"volume");
+        break;
+    case RAOP_SETUP:
+        record_event(__atomic_fetch_add(&connections,1,__ATOMIC_RELAXED)?"reconnect":"connect");
 		set_state("connected");
 		actrls_set(controls, false, NULL, actrls_ir_action);
 		displayer_control(DISPLAYER_ACTIVATE, "AIRPLAY", true);
         displayer_artwork(NULL);
 		break;
 	case RAOP_PLAY:
+        record_event(!strcmp(airplay_state_name(),"paused")?"resume":"play");
 		set_state("playing");
 		displayer_control(DISPLAYER_TIMER_RUN);
 		break;
 	case RAOP_FLUSH:
+        record_event("pause");
 		set_state("paused");
 		displayer_control(DISPLAYER_TIMER_PAUSE);
 		break;
 	case RAOP_STALLED:
 	case RAOP_STOP:
+        record_event(strstr(airplay_end_reason(),"timeout")?"timeout":"disconnect");
 		if (strcmp(airplay_state_name(), "offline")) set_state("ready");
 		actrls_unset();
 		displayer_control(DISPLAYER_SHUTDOWN);

@@ -12,7 +12,23 @@
 #include "gds_draw.h"
 #include "gds_font.h"
 #include "gds_private.h"
-#include "stereo_oled_cyrillic.h"
+#include <string.h>
+#include <time.h>
+#include "panel.h"
+static int current_mode;
+static unsigned touched;
+void oled_touch(void){ __atomic_add_fetch(&touched,1,__ATOMIC_RELAXED); }
+int oled_mode(void){return __atomic_load_n(&current_mode,__ATOMIC_RELAXED);}
+static void show_panel(struct GDS_Device *screen,int mode,int *previous){
+    if(mode==P_SLEEP){
+        if(*previous!=P_SLEEP) GDS_DisplayOff(screen);
+    }else{
+        GDS_SetDirty(screen);
+        GDS_Update(screen);
+        if(*previous==P_SLEEP) GDS_DisplayOn(screen);
+    }
+    *previous=mode;
+}
 
 extern GDS_DetectFunc SSD1306_Detect;
 
@@ -62,7 +78,10 @@ static void meter_task(void *arg)
         pending_frames = 0;
         portEXIT_CRITICAL(&level_lock);
 
-        GDS_Clear(screen, GDS_COLOR_BLACK);
+        static int previous=-1;
+        int mode=oled_mode(),peak[2];
+        unsigned bars[2];
+        if(mode!=P_PLAY) frames=0;
         for (int c = 0; c < 2; c++) {
             unsigned level = 0;
             if (frames && energy[c]) {
@@ -85,15 +104,14 @@ static void meter_task(void *arg)
                 hold[c]--;
             }
 
-            int y = 16 + c * 22;
-            GDS_FontDrawChar(screen, c ? 'R' : 'L', 3, y - 6, GDS_COLOR_WHITE);
-            for (unsigned segment = 0; segment < 20; segment++) {
-                int x = 20 + segment * 5;
-                bool lit = segment < bar[c] || (hold[c] && segment + 1 == hold[c]);
-                GDS_DrawBox(screen, x, lit ? y : y + 9, x + 3, y + 11, GDS_COLOR_WHITE, true);
-            }
+            if(mode!=P_PLAY) bar[c]=hold[c]=delay[c]=0;
+            bars[c]=(bar[c]*16+19)/20;
+            peak[c]=(int)((hold[c]*16+19)/20)-1;
         }
-        GDS_Update(screen);
+        if(mode==P_PLAY || previous!=mode){
+            panel_right(screen->Framebuffer,mode,bars,peak);
+            show_panel(screen,mode,&previous);
+        }
         if ((TickType_t)(xTaskGetTickCount() - next) >= pdMS_TO_TICKS(50))
             next = xTaskGetTickCount();
         vTaskDelayUntil(&next, pdMS_TO_TICKS(50));
@@ -138,90 +156,64 @@ static bool attach_meter(void)
     return true;
 }
 
-static void reel(struct GDS_Device *screen, int x, unsigned frame)
-{
-    const int y = 39;
-    const int rim[8][2] = {{8,0},{6,6},{0,8},{-6,6},{-8,0},{-6,-6},{0,-8},{6,-6}};
-    for (unsigned i = 0; i < 8; i++) {
-        unsigned next = (i + 1) % 8;
-        GDS_DrawLine(screen, x + rim[i][0], y + rim[i][1],
-                     x + rim[next][0], y + rim[next][1], GDS_COLOR_WHITE);
-    }
-    for (unsigned i = 0; i < 3; i++) {
-        unsigned spoke = (frame + i * 8 / 3) % 8;
-        GDS_DrawLine(screen, x, y, x + rim[spoke][0], y + rim[spoke][1], GDS_COLOR_WHITE);
-    }
+extern const char *airplay_state_name(void) __attribute__((weak));
+extern const char *airplay_end_reason(void) __attribute__((weak));
+static int prior=-1;
+void oled_setup_wake(struct GDS_Device *screen){
+    oled_touch();
+    if(prior==P_SLEEP) GDS_DisplayOn(screen);
+    prior=-1;
+    __atomic_store_n(&current_mode,P_IDLE,__ATOMIC_RELAXED);
 }
-
-static int cassette_text(struct GDS_Device *screen, int x, int y,
-                         const char *text, bool draw)
-{
-    const unsigned char *p = (const unsigned char *)text;
-    int start = x;
-    while (*p) {
-        unsigned code = *p++;
-        if (code >= 0xc2 && code <= 0xdf && (*p & 0xc0) == 0x80) {
-            code = ((code & 0x1f) << 6) | (*p++ & 0x3f);
-        } else if (code >= 0x80) {
-            while ((*p & 0xc0) == 0x80) p++;
-            code = '?';
-        }
-
-        if (code >= 0x400 && code <= 0x45f) {
-            const uint32_t *glyph = cyrillic_columns[code - 0x400];
-            int columns = 20;
-            while (columns > 0 && !glyph[columns - 1]) columns--;
-            for (int col = 0; col < columns; col++, x++) {
-                if (draw && x >= 0 && x < 128) {
-                    for (int row = 0; row < 24; row++) {
-                        if (glyph[col] & (1u << row))
-                            GDS_DrawPixel(screen, x, y + row, GDS_COLOR_WHITE);
-                    }
-                }
-            }
-            x += 2;
-        } else {
-            char ch = code >= 32 && code <= 255 ? (char)code : '?';
-            int width = GDS_FontGetCharWidth(screen, ch);
-            if (draw && x + width > 0 && x < 128)
-                GDS_FontDrawChar(screen, ch, x, y, GDS_COLOR_WHITE);
-            x += width;
-        }
+void stereo_oled_cassette(struct GDS_Device *screen,const char *title,unsigned elapsed,unsigned duration,unsigned timeout){
+    static unsigned seen,position,limit,animation;
+    static char track[385];
+    static TickType_t last,ended,prev_tick,hold_start;
+    static bool hold_pause;
+    static int old=P_IDLE;
+    TickType_t now=xTaskGetTickCount();
+    const char *s=airplay_state_name?airplay_state_name():"off";
+    int mode=!strcmp(s,"playing")?P_PLAY:!strcmp(s,"paused")?P_PAUSE:
+        !strcmp(s,"connected")?P_CONNECT:!strcmp(s,"error")?P_ERROR:P_IDLE;
+    // Some senders close RTSP on pause. Keep only the screen snapshot,
+    // never claim ownership of the session or keep the audio path open.
+    if(!strcmp(s,"ready") && (old==P_PLAY || old==P_PAUSE) &&
+       !hold_pause && airplay_end_reason && !strcmp(airplay_end_reason(),"teardown") &&
+       (!limit || position<limit || old==P_PAUSE) && prior!=P_SLEEP){
+        hold_pause=true;
+        hold_start=now;
     }
-    return x - start;
-}
-
-void stereo_oled_cassette(struct GDS_Device *screen, const char *title,
-                          unsigned seconds, bool playing, unsigned reel_frame,
-                          unsigned title_frame)
-{
-    char time[16];
-    snprintf(time, sizeof(time), "%u:%02u", seconds / 60, seconds % 60);
-    GDS_Clear(screen, GDS_COLOR_BLACK);
-    GDS_SetFont(screen, &Font_line_2);
-    int width = cassette_text(screen, 0, 0, title, false);
-    int x = width > 124 ? 2 - (int)((title_frame * 2) % (width + 20)) : 2;
-    cassette_text(screen, x, 0, title, true);
-    if (x + width < 128 && width > 124)
-        cassette_text(screen, x + width + 20, 0, title, true);
-
-    GDS_DrawBox(screen, 3, 26, 70, 61, GDS_COLOR_WHITE, false);
-    GDS_DrawBox(screen, 9, 29, 64, 50, GDS_COLOR_WHITE, false);
-    reel(screen, 21, reel_frame);
-    reel(screen, 52, reel_frame);
-    GDS_DrawLine(screen, 20, 59, 27, 52, GDS_COLOR_WHITE);
-    GDS_DrawLine(screen, 27, 52, 48, 52, GDS_COLOR_WHITE);
-    GDS_DrawLine(screen, 48, 52, 54, 59, GDS_COLOR_WHITE);
-    const int center = (71 + GDS_GetWidth(screen)) / 2;
-    if (playing) {
-        for (int i = 0; i < 7; i++)
-            GDS_DrawVLine(screen, center - 3 + i, 27 + i, 14 - 2 * i, GDS_COLOR_WHITE);
-    } else {
-        GDS_DrawBox(screen, center - 5, 27, center - 2, 40, GDS_COLOR_WHITE, true);
-        GDS_DrawBox(screen, center + 2, 27, center + 5, 40, GDS_COLOR_WHITE, true);
+    if(strcmp(s,"ready") || prior==P_SLEEP) hold_pause=false;
+    if(hold_pause){
+        if(timeout || (now-hold_start)/configTICK_RATE_HZ<180) mode=P_PAUSE;
+        else hold_pause=false;
     }
-    GDS_SetFont(screen, &Font_liberation_mono_9x15);
-    int time_x = center - GDS_FontMeasureString(screen, time) / 2;
-    GDS_FontDrawString(screen, time_x < 72 ? 72 : time_x, 46, time, GDS_COLOR_WHITE);
-    GDS_Update(screen);
+    if(mode==P_IDLE && prior==P_SLEEP && old==P_PAUSE) old=P_IDLE;
+    if(mode==P_IDLE && old>=P_CONNECT && old<=P_PAUSE) ended=now;
+    if(mode==P_IDLE && ended && now-ended<pdMS_TO_TICKS(1000)) mode=P_END;
+    else if(mode!=P_END) ended=0;
+    unsigned stamp=__atomic_load_n(&touched,__ATOMIC_RELAXED);
+    if(prior<0 || mode==P_PLAY || stamp!=seen || mode!=old) last=now;
+    seen=stamp;
+    if(mode==P_PLAY || (mode==P_PAUSE && old!=P_PAUSE && !hold_pause)){
+        position=elapsed;limit=duration;
+        if(strcmp(track,title)){strlcpy(track,title,sizeof track);animation=0;}
+        if(mode==P_PLAY && old==P_PLAY) animation+=pdTICKS_TO_MS(now-prev_tick);
+    }else if(mode!=P_PAUSE) animation=0;
+    prev_tick=now;
+    old=mode;
+    if(timeout && (now-last)/configTICK_RATE_HZ>=timeout) mode=P_SLEEP;
+    if(mode==P_SLEEP && hold_pause){
+        hold_pause=false;
+        old=P_IDLE;
+    }
+    __atomic_store_n(&current_mode,mode,__ATOMIC_RELAXED);
+    if(mode==P_SLEEP && prior==mode)return;
+    time_t t=time(NULL);
+    char clockstr[6]="--:--";
+    struct tm tm;
+    if(t>1700000000 && localtime_r(&t,&tm))strftime(clockstr,sizeof clockstr,"%H:%M",&tm);
+    panel_left(screen->Framebuffer,mode,(mode==P_CONNECT?now/pdMS_TO_TICKS(500):animation/250)%2,
+               clockstr,track,position,limit,animation/75);
+    show_panel(screen,mode,&prior);
 }

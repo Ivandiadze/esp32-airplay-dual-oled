@@ -34,6 +34,19 @@ static bool enable_airplay;
 
 #define RAOP_OUTPUT_SIZE (((RAOP_SAMPLE_RATE * BYTES_PER_FRAME * 2 * 120) / 100) & ~BYTES_PER_FRAME)
 #include "airplay_limits.h"
+#include "sender_gain.h"
+// Owned by decode.mutex. No sender value yet: conservative -24 dB.
+static uint32_t last_sender_gain = 4096;
+static unsigned resume_frame = RAMP_FRAMES;
+uint32_t airplay_gain(void) { return __atomic_load_n(&last_sender_gain, __ATOMIC_RELAXED); }
+void airplay_ramp(ISAMPLE_T *pcm, unsigned count) {
+	// Called with the output lock. Advance only on actual PCM frames.
+	for (unsigned i=0; i<count && resume_frame<RAMP_FRAMES; ++i) {
+		unsigned f=++resume_frame;
+		pcm[2*i]=resume_scale(pcm[2*i],f);
+		pcm[2*i+1]=resume_scale(pcm[2*i+1],f);
+	}
+}
 
 static raop_event_t	raop_state;
 
@@ -221,6 +234,11 @@ static bool raop_sink_cmd_handler(raop_event_t event, va_list args)
 
 	LOCK_D;
 
+	// set_volume takes outputbuf->mutex internally, before LOCK_O only.
+	if (event == RAOP_PLAY && raop_state != RAOP_PLAY) {
+		uint32_t saved=airplay_gain();
+		set_volume(saved,saved);
+	}
 	if (event != RAOP_VOLUME) LOCK_O;
 
 	// this is async, so player might have been deleted
@@ -276,6 +294,7 @@ static bool raop_sink_cmd_handler(raop_event_t event, va_list args)
 
 			output.frames_played = 0;
 			output.external = DECODE_RAOP;
+			raop_state = RAOP_SETUP;
 			output.state = OUTPUT_STOPPED;
 
 			if (decode.state != DECODE_STOPPED) decode.state = DECODE_ERROR;
@@ -291,6 +310,7 @@ static bool raop_sink_cmd_handler(raop_event_t event, va_list args)
 			break;
         case RAOP_STALLED:
 		case RAOP_STOP:
+			resume_frame = RAMP_FRAMES;
 			_buf_limit(outputbuf, 0);
 			raop_sync.enabled = false;
 			output.external = 0;
@@ -308,6 +328,7 @@ static bool raop_sink_cmd_handler(raop_event_t event, va_list args)
 			LOG_INFO("Play", NULL);
 			if (raop_state != RAOP_PLAY) {
 				sync_reset(&raop_sync.window, 1);
+				resume_frame = 0;
 				output.state = OUTPUT_START_AT;
 				output.start_at = va_arg(args, u32_t);
 				raop_sync.start_time = output.start_at;
@@ -319,8 +340,9 @@ static bool raop_sink_cmd_handler(raop_event_t event, va_list args)
 		case RAOP_VOLUME: {
 			float volume = va_arg(args, double);
 			LOG_INFO("Volume[0..1] %0.4f", volume);
-			volume = 65536 * powf(volume, 3);
-			set_volume(volume, volume);
+			uint32_t q=sender_gain(volume);
+			__atomic_store_n(&last_sender_gain,q,__ATOMIC_RELAXED);
+			set_volume(q,q);
 			break;
 		}
 		default:

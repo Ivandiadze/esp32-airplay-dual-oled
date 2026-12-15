@@ -59,7 +59,7 @@ PY
 build_id=$(cd "$work_dir" && { sha256sum build-dual-oled-wsl.sh overlay-files.txt
     while IFS= read -r f; do sha256sum "sq1779/$f"; done < overlay-files.txt
 } | sha256sum | cut -c1-10)
-export PROJECT_VER="1.1.0-$build_id"
+export PROJECT_VER="1.3.0-$build_id"
 printf 'AirPlay firmware %s\n' "$PROJECT_VER"
 
 export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-$HOME/.espressif}"
@@ -120,5 +120,5 @@ if not any(t == 0 and st == 16 and offset == 0x150000 and size >= len(image)
     raise SystemExit("Application does not fit the expected OTA partition")
 print("Image verified:", sys.argv[2], len(image), "bytes")
 PY
-cp -- "$build_dir/squeezelite.bin" "$work_dir/../outputs/squeezelite-dual-oled.bin"
-sha256sum "$work_dir/../outputs/squeezelite-dual-oled.bin"
+cp -- "$build_dir/squeezelite.bin" "$work_dir/../outputs/airplay-1.3.0.bin"
+python "$work_dir/package-release.py" "$build_dir" "$work_dir/../outputs"

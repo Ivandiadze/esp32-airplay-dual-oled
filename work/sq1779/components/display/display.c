@@ -233,22 +233,38 @@ static void display_sleep(void) {
  */
 static void displayer_task(void *args) {
 	int scroll_sleep = 0, timer_sleep;
-	unsigned cassette_frame = 0, title_frame = 0;
-	unsigned shown_revision = 0;
+	char *setting=config_alloc_get(NVS_TYPE_STR,"oled_sleep");
+    unsigned timeout=setting?strtoul(setting,NULL,10):180;
+    free(setting);
 	bool wifi_screen = false;
 		
 	while (1) {
 		if (cassette_enabled) {
-			if (__atomic_load_n(&wifi_setup_active, __ATOMIC_RELAXED)) {
-				if (!wifi_screen) {
+			extern unsigned admin_panel_code(void);
+            static unsigned shown_code;
+            unsigned code=admin_panel_code();
+            extern const char *wifi_setup_key(void);
+            static const char *shown_key;
+            const char *key=__atomic_load_n(&wifi_setup_active,__ATOMIC_RELAXED)?wifi_setup_key():NULL;
+            if (code || key) {
+                if (!wifi_screen || shown_code!=code || key!=shown_key) {
+                    shown_key=key;
+                    shown_code=code;
+                    oled_setup_wake(display);
 					char *ssid = config_alloc_get(NVS_TYPE_STR, "ap_ssid");
 					GDS_Clear(display, GDS_COLOR_BLACK);
 					GDS_SetFont(display, &Font_droid_sans_mono_7x13);
-					GDS_FontDrawString(display, 2, 4, "WI-FI SETUP", GDS_COLOR_WHITE);
-					GDS_FontDrawString(display, 2, 24, ssid ? ssid : "squeezelite", GDS_COLOR_WHITE);
-					char *ip = config_alloc_get(NVS_TYPE_STR, "ap_ip_address");
-					GDS_FontDrawString(display, 2, 44, ip && *ip ? ip : "192.168.4.1", GDS_COLOR_WHITE);
-					free(ip);
+					char prompt[22]="WI-FI SETUP";
+                    if(code) snprintf(prompt,sizeof prompt,"CODE %08u",code);
+                    GDS_FontDrawString(display, 2, 0, prompt, GDS_COLOR_WHITE);
+                    GDS_FontDrawString(display, 2, 16, key && ssid ? ssid : "Set password", GDS_COLOR_WHITE);
+                    if(key){
+                        snprintf(prompt,sizeof prompt,"KEY %s",key);
+                        GDS_FontDrawString(display,2,32,prompt,GDS_COLOR_WHITE);
+                    }
+                    char *ip=config_alloc_get(NVS_TYPE_STR,"ap_ip_address");
+                    GDS_FontDrawString(display,2,48,key?(ip&&*ip?ip:"192.168.4.1"):"Open web panel",GDS_COLOR_WHITE);
+                    free(ip);
 					GDS_Update(display);
 					free(ssid);
 					wifi_screen = true;
@@ -263,8 +279,7 @@ static void displayer_task(void *args) {
 			}
 			char title[SCROLLABLE_SIZE + 1];
 			xSemaphoreTake(displayer.mutex, portMAX_DELAY);
-			bool active = strcmp(displayer.header, "AIRPLAY") == 0;
-			if (displayer.state == DISPLAYER_DOWN) cassette_frame = title_frame = 0;
+			bool active = displayer.state == DISPLAYER_DOWN || strcmp(displayer.header, "AIRPLAY") == 0;
 			bool playing = displayer.state == DISPLAYER_ACTIVE && displayer.timer;
 			TickType_t now = xTaskGetTickCount();
 			if (active && playing) {
@@ -272,23 +287,15 @@ static void displayer_task(void *args) {
 				displayer.elapsed += seconds;
 				displayer.tick += pdMS_TO_TICKS(seconds * 1000);
 			}
-			unsigned elapsed = displayer.elapsed;
-			if (active) {
-				memcpy(title, displayer.string, sizeof(title));
-				if (shown_revision != displayer.cassette_metadata_revision) {
-					shown_revision = displayer.cassette_metadata_revision;
-					title_frame = 0;
-				}
-			}
-			xSemaphoreGive(displayer.mutex);
-			if (active) {
-				if (playing) cassette_frame++;
-				stereo_oled_cassette(display, *title ? title : "AIRPLAY",
-				                     elapsed, playing, cassette_frame, title_frame++);
-				vTaskDelay(pdMS_TO_TICKS(100));
-				continue;
-			}
-			cassette_frame = title_frame = 0;
+			unsigned elapsed = displayer.elapsed, duration=displayer.duration.value;
+            memcpy(title, displayer.string, sizeof(title));
+            title[sizeof(title)-1]=0;
+            xSemaphoreGive(displayer.mutex);
+            if(active){
+                stereo_oled_cassette(display,title,elapsed,duration,timeout);
+                vTaskDelay(pdMS_TO_TICKS(100));
+                continue;
+            }
 		}
 		// suspend ourselves if nothing to do
 		if (displayer.state < DISPLAYER_ACTIVE) {
@@ -524,7 +531,8 @@ void displayer_timer(enum displayer_time_e mode, int elapsed, int duration) {
 	if (displayer.timer) displayer.tick = xTaskGetTickCount();
 	if (elapsed >= 0) displayer.elapsed = elapsed / 1000;	
 	if (cassette_enabled && strcmp(displayer.header, "AIRPLAY") == 0) {
-		// The cassette task owns the display and its current font.
+		if(duration>=0) displayer.duration.value=duration/1000;
+        // The cassette task owns the display and its current font.
 		xSemaphoreGive(displayer.mutex);
 		return;
 	}

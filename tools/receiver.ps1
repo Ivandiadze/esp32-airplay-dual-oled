@@ -15,6 +15,11 @@ $base = "http://$Address"
 $options = @{ TimeoutSec = 8; MaximumRedirection = 0; ErrorAction = 'Stop' }
 if ($PSVersionTable.PSVersion.Major -ge 7) { $options.NoProxy = $true }
 
+$secret = Read-Host 'Receiver password (trusted LAN only)' -AsSecureString
+$credential = [System.Net.NetworkCredential]::new('', $secret)
+$null = Invoke-WebRequest "$base/login" -Method Post -ContentType 'text/plain; charset=utf-8' -Headers @{'X-OLED'='1'} -Body ([Text.Encoding]::UTF8.GetBytes($credential.Password)) -SessionVariable receiverSession -UseBasicParsing @options
+Remove-Variable secret,credential
+$options.WebSession = $receiverSession
 $state = Invoke-RestMethod -Uri "$base/status.json" @options
 if ($state.project_name -ne 'Squeezelite-ESP32' -or $state.recovery -ne 0) {
     throw 'Expected a running Squeezelite-ESP32 application.'

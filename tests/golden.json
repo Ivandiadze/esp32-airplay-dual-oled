@@ -1,0 +1,18 @@
+{
+  "connecting_left.bin": "ea2bb9e3ee7c404cd45bbcea75308d106d6485cd4f72e5829803597173bed578",
+  "connecting_left_frame1.bin": "c49b3308834754928f58847903391f1e9487296c2e1d31f33812c5712bf663a7",
+  "connecting_right.bin": "c6fa24e4ee73d8892783b9fac59119f43328ed272c7fb386a920005c946bdd67",
+  "disconnecting_left.bin": "dcd64e77d3c5b7f583eef8b9da5b26a40053e2d370d46110ec732030191e327e",
+  "disconnecting_right.bin": "c6fa24e4ee73d8892783b9fac59119f43328ed272c7fb386a920005c946bdd67",
+  "error_left.bin": "8af4ca16f591d512e6adbba205a62658fb37203420b7d011e1efcf5a7d815805",
+  "error_right.bin": "c6fa24e4ee73d8892783b9fac59119f43328ed272c7fb386a920005c946bdd67",
+  "idle_left.bin": "13d5f2fc6d813fddf8f5092b75886d382f77177dbedd33a0bf12b0c8c3047940",
+  "idle_right.bin": "c6fa24e4ee73d8892783b9fac59119f43328ed272c7fb386a920005c946bdd67",
+  "paused_left.bin": "1944111720fa55e98a1ff58105f6a2e93a155b4eccd0b7dd226ff376dcbe3bee",
+  "paused_right.bin": "c6fa24e4ee73d8892783b9fac59119f43328ed272c7fb386a920005c946bdd67",
+  "playing_left.bin": "c0e172c783345b5ce1a6d3f6979353b6a8189fbecaaf7f90f5ed3645ccc0b5bf",
+  "playing_left_frame1.bin": "dff60e393d23a6b18e450cbe29175d269ba9b61a6f837b65548b83a684df9fa6",
+  "playing_right.bin": "f8321702195a7f66fc42cab82388118b98793c2331c22ed94e9584f0e01d5a20",
+  "sleep_left.bin": "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+  "sleep_right.bin": "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
+}

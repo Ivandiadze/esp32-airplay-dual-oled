@@ -110,17 +110,20 @@ static void wifi_panel_task(void *arg) {
 		}
 
 		if (boot_ready && gpio_get_level(GPIO_NUM_0)) {
-			armed = true;
-			pending = false;
+            if(pending){
+                TickType_t held=xTaskGetTickCount()-pressed_at;
+                if(held>=pdMS_TO_TICKS(12000)){
+                    extern void admin_pair_window(void);
+                    admin_pair_window();
+                }else if(held>=pdMS_TO_TICKS(5000)) network_async_configure();
+            }
+            armed = true;
+            pending = false;
 		} else if (boot_ready && armed) {
 			TickType_t now = xTaskGetTickCount();
 			if (!pending) {
 				pending = true;
 				pressed_at = now;
-			} else if (now - pressed_at >= pdMS_TO_TICKS(5000)) {
-				armed = false;
-				ESP_LOGI("wifi_panel", "BOOT held: toggle Wi-Fi setup");
-				network_async_configure();
 			}
 		}
 		vTaskDelay(pdMS_TO_TICKS(50));
@@ -170,15 +173,15 @@ const DefaultStringVal defaultStringVals[] = {
     {"lms_ctrls_raw", "n"},
     {"rotary_config", CONFIG_ROTARY_ENCODER},
 	{"volume_rotary", CONFIG_VOLUME_ROTARY_ENCODER},
-    {"display_config", CONFIG_DISPLAY_CONFIG},
+    {"display_config", "I2C,driver=SSD1306,width=128,height=64,address=60,stereo_oled"},
     {"eth_config", CONFIG_ETH_CONFIG},
-    {"i2c_config", CONFIG_I2C_CONFIG},
+    {"i2c_config", "sda=8,scl=9,port=1,speed=100000"},
     {"spi_config", CONFIG_SPI_CONFIG},
     {"set_GPIO", CONFIG_SET_GPIO},
     {"sleep_config", ""},
     {"led_brightness", ""},
     {"spdif_config", ""},
-    {"dac_config", ""},
+    {"dac_config", "model=I2S,bck=5,ws=6,do=7"},
     {"dac_controlset", ""},
     {"jack_mutes_amp", "n"},
     {"gpio_exp_config", CONFIG_GPIO_EXP_CONFIG},
@@ -225,7 +228,22 @@ bool is_recovery_running;
 bool is_network_connected(){
 	return bNetworkConnected;
 }
+#include "esp_sntp.h"
+#include <time.h>
+static int synced;
+static void on_clock_sync(struct timeval *tv){__atomic_store_n(&synced,1,__ATOMIC_RELAXED);}
+int clock_synced(void){return __atomic_load_n(&synced,__ATOMIC_RELAXED);}
 void cb_connection_got_ip(nm_state_t new_state, int sub_state){
+    if(!sntp_enabled()){
+        char *zone=config_alloc_get(NVS_TYPE_STR,"oled_tz");
+        setenv("TZ",zone&&*zone?zone:"CET-1CEST,M3.5.0,M10.5.0/3",1);
+        free(zone);
+        tzset();
+        sntp_setoperatingmode(SNTP_OPMODE_POLL);
+        sntp_setservername(0,"pool.ntp.org");
+        sntp_set_time_sync_notification_cb(on_clock_sync);
+        sntp_init();
+    }
 	const char *hostname = NULL;
 	// The receiver accepts only connections to the current station address.
 	// Keep mDNS running across DHCP renewals instead of restarting the board.
@@ -375,7 +393,7 @@ void register_default_nvs(){
 #endif
 	register_default_with_mac("host_name", DEFAULT_HOST_NAME);
 	register_default_with_mac("ap_ssid", CONFIG_DEFAULT_AP_SSID);
-	register_default_with_mac("autoexec1",CONFIG_DEFAULT_COMMAND_LINE " -n " DEFAULT_HOST_NAME);	
+	register_default_with_mac("autoexec1",CONFIG_DEFAULT_COMMAND_LINE " -s -disable -n " DEFAULT_HOST_NAME);
     for (int i = 0; i < sizeof(defaultStringVals) / sizeof(DefaultStringVal); ++i) {
         register_default_string_val(defaultStringVals[i].key, defaultStringVals[i].value);
     }
@@ -399,7 +417,7 @@ uint32_t halSTORAGE_RebootCounterUpdate(int32_t xValue) {
 	}
 
 void handle_ap_connect(nm_state_t new_state, int sub_state){
-	start_telnet(NULL);
+	/* Administration uses the guarded HTTP server or physical serial only. */
 }
 void handle_network_up(nm_state_t new_state, int sub_state){
 	halSTORAGE_RebootCounterUpdate(0);

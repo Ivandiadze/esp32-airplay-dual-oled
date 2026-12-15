@@ -374,6 +374,9 @@ bool rtp_flush(rtp_t *ctx, int seqno, unsigned int rtptime, bool exit_locked)
 
     // always store flush seqno as we only want stricly above it, even when equal to RECORD
     ctx->first_seqno = seqno;
+    // A FLUSH after PAUSE supplies a new packet boundary, even when
+    // RECORD is not repeated. Keep the sequence gate for stale packets.
+    ctx->wait_record = false;
     bool flushed = false;
 
     // Missing sequence means the next packet is eligible, even after wrap.

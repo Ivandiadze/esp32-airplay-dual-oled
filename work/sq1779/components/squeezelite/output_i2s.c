@@ -109,6 +109,7 @@ static void (*pseudo_idle_chain)(uint32_t);
 static bool (*slimp_handler_chain)(u8_t *data, int len);
 static bool jack_mutes_amp;
 static bool running, isI2SStarted, ended;
+int airplay_i2s_active(void){return __atomic_load_n(&isI2SStarted,__ATOMIC_RELAXED);}
 static i2s_config_t i2s_config;
 static u8_t *obuf;
 static frames_t oframes;
@@ -417,7 +418,7 @@ void output_init_i2s(log_level level, char *device, unsigned output_buf_size, ch
 	
 	i2s_stop(CONFIG_I2S_NUM);
 	i2s_zero_dma_buffer(CONFIG_I2S_NUM);
-	isI2SStarted=false;
+	__atomic_store_n(&isI2SStarted,false,__ATOMIC_RELAXED);
     
     equalizer_set_samplerate(output.current_sample_rate);
 	
@@ -501,6 +502,10 @@ static int _i2s_write_frames(frames_t out_frames, bool silence, s32_t gainL, s32
 		
 		stereo_oled_samples(outputbuf->readp, out_frames, BYTES_PER_FRAME == 8);
 		_apply_gain(outputbuf, out_frames, gainL, gainR, flags);
+#if CONFIG_AIRPLAY_SINK
+		extern void airplay_ramp(ISAMPLE_T *, unsigned) __attribute__((weak));
+		if (airplay_ramp) airplay_ramp((ISAMPLE_T *)outputbuf->readp,out_frames);
+#endif
 		memcpy(obuf + oframes * BYTES_PER_FRAME, outputbuf->readp, out_frames * BYTES_PER_FRAME);
 	} else {
 		memcpy(obuf + oframes * BYTES_PER_FRAME, silencebuf, out_frames * BYTES_PER_FRAME);
@@ -558,7 +563,7 @@ static void output_thread_i2s(void *arg) {
 		if (output.state == OUTPUT_OFF) {
 			UNLOCK;
 			if (isI2SStarted) {
-				isI2SStarted = false;
+				__atomic_store_n(&isI2SStarted,false,__ATOMIC_RELAXED);
 				i2s_stop(CONFIG_I2S_NUM);
 				adac->power(ADAC_STANDBY);
 			}
@@ -602,7 +607,7 @@ static void output_thread_i2s(void *arg) {
 		TIME_MEASUREMENT_START(timer_start);
 		
 		if (!isI2SStarted ) {
-			isI2SStarted = true;
+			__atomic_store_n(&isI2SStarted,true,__ATOMIC_RELAXED);
 			LOG_INFO("Restarting I2S.");
 			i2s_zero_dma_buffer(CONFIG_I2S_NUM);
 			i2s_start(CONFIG_I2S_NUM);

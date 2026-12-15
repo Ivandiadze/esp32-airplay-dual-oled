@@ -35,6 +35,7 @@
 #include "platform_esp32.h"
 #include "trace.h"
 #include "tools.h"
+#include "admin.h"
 static const char TAG[] = "http_server";
 
 EXT_RAM_ATTR static httpd_handle_t _server;
@@ -49,87 +50,66 @@ httpd_handle_t http_get_server(int *port) {
 
 void register_common_handlers(httpd_handle_t server){
 	httpd_uri_t css_get = { .uri = "/css/*", .method = HTTP_GET, .handler = resource_filehandler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &css_get);
+	protect(server, &css_get);
 	httpd_uri_t js_get = { .uri = "/js/*", .method = HTTP_GET, .handler = resource_filehandler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &js_get);
+	protect(server, &js_get);
 	httpd_uri_t icon_get = { .uri = "/icons*", .method = HTTP_GET, .handler = resource_filehandler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &icon_get);
+	protect(server, &icon_get);
 	httpd_uri_t png_get = { .uri = "/favicon*", .method = HTTP_GET, .handler = resource_filehandler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &png_get);
+	protect(server, &png_get);
 }
 void register_regular_handlers(httpd_handle_t server){
 	httpd_uri_t root_get = { .uri = "/", .method = HTTP_GET, .handler = root_get_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &root_get);
+	protect(server, &root_get);
 
 	httpd_uri_t ap_get = { .uri = "/ap.json", .method = HTTP_GET, .handler = ap_get_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &ap_get);
+	protect(server, &ap_get);
 	httpd_uri_t scan_get = { .uri = "/scan.json", .method = HTTP_GET, .handler = ap_scan_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &scan_get);
+	protect(server, &scan_get);
 	httpd_uri_t config_get = { .uri = "/config.json", .method = HTTP_GET, .handler = config_get_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &config_get);
+	protect(server, &config_get);
 	httpd_uri_t status_get = { .uri = "/status.json", .method = HTTP_GET, .handler = status_get_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &status_get);
+	protect(server, &status_get);
 	extern esp_err_t diagnostics_get_handler(httpd_req_t *req);
 	httpd_uri_t diag_get = { .uri = "/diagnostics", .method = HTTP_GET, .handler = diagnostics_get_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &diag_get);
+	protect(server, &diag_get);
 	httpd_uri_t messages_get = { .uri = "/messages.json", .method = HTTP_GET, .handler = messages_get_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &messages_get);
+	protect(server, &messages_get);
 
 	httpd_uri_t commands_get = { .uri = "/commands.json", .method = HTTP_GET, .handler = console_cmd_get_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &commands_get);
+	protect(server, &commands_get);
 	httpd_uri_t commands_post = { .uri = "/commands.json", .method = HTTP_POST, .handler = console_cmd_post_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &commands_post);
+	protect(server, &commands_post);
 
 	httpd_uri_t config_post = { .uri = "/config.json", .method = HTTP_POST, .handler = config_post_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &config_post);
+	protect(server, &config_post);
 	httpd_uri_t connect_post = { .uri = "/connect.json", .method = HTTP_POST, .handler = connect_post_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &connect_post);
+	protect(server, &connect_post);
 
 	httpd_uri_t reboot_ota_post = { .uri = "/reboot_ota.json", .method = HTTP_POST, .handler = reboot_ota_post_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &reboot_ota_post);
+	protect(server, &reboot_ota_post);
 
 	httpd_uri_t reboot_post = { .uri = "/reboot.json", .method = HTTP_POST, .handler = reboot_post_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &reboot_post);
+	protect(server, &reboot_post);
 
 	httpd_uri_t recovery_post = { .uri = "/recovery.json", .method = HTTP_POST, .handler = recovery_post_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &recovery_post);
+	protect(server, &recovery_post);
 
 	httpd_uri_t connect_delete = { .uri = "/connect.json", .method = HTTP_DELETE, .handler = connect_delete_handler, .user_ctx = rest_context };
-	httpd_register_uri_handler(server, &connect_delete);
+	protect(server, &connect_delete);
 
 	if(is_recovery_running){
 		httpd_uri_t flash_post = { .uri = "/flash.json", .method = HTTP_POST, .handler = flash_post_handler, .user_ctx = rest_context };
-		httpd_register_uri_handler(server, &flash_post);
+		protect(server, &flash_post);
 	}
-	// from https://github.com/tripflex/wifi-captive-portal/blob/master/src/mgos_wifi_captive_portal.c
-	// https://unix.stackexchange.com/questions/432190/why-isnt-androids-captive-portal-detection-triggering-a-browser-window
-	 // Known HTTP GET requests to check for Captive Portal
-
-	///kindle-wifi/wifiredirect.html Kindle when requested with com.android.captiveportallogin
-	///kindle-wifi/wifistub.html Kindle before requesting with captive portal login window (maybe for detection?)
-
-
-	httpd_uri_t connect_redirect_1 = { .uri = "/mobile/status.php", .method = HTTP_GET, .handler = redirect_200_ev_handler, .user_ctx = rest_context };// Android 8.0 (Samsung s9+)
-	httpd_register_uri_handler(server, &connect_redirect_1);
-	httpd_uri_t connect_redirect_2 = { .uri = "/generate_204", .method = HTTP_GET, .handler = redirect_200_ev_handler, .user_ctx = rest_context };// Android
-	httpd_register_uri_handler(server, &connect_redirect_2);
-	httpd_uri_t connect_redirect_3 = { .uri = "/gen_204", .method = HTTP_GET, .handler = redirect_ev_handler, .user_ctx = rest_context };// Android 9.0
-	httpd_register_uri_handler(server, &connect_redirect_3);
-//	httpd_uri_t connect_redirect_4 = { .uri = "/ncsi.txt", .method = HTTP_GET, .handler = redirect_ev_handler, .user_ctx = rest_context };// Windows
-//	httpd_register_uri_handler(server, &connect_redirect_4);
-	httpd_uri_t connect_redirect_5 = { .uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = redirect_ev_handler, .user_ctx = rest_context }; // iOS 8/9
-	httpd_register_uri_handler(server, &connect_redirect_5);
-	httpd_uri_t connect_redirect_6 = { .uri = "/library/test/success.html", .method = HTTP_GET, .handler = redirect_ev_handler, .user_ctx = rest_context };// iOS 8/9
-	httpd_register_uri_handler(server, &connect_redirect_6);
-	httpd_uri_t connect_redirect_7 = { .uri = "/hotspotdetect.html", .method = HTTP_GET, .handler = redirect_ev_handler, .user_ctx = rest_context }; // iOS
-	httpd_register_uri_handler(server, &connect_redirect_7);
-	httpd_uri_t connect_redirect_8 = { .uri = "/success.txt", .method = HTTP_GET, .handler = redirect_ev_handler, .user_ctx = rest_context }; // OSX
-	httpd_register_uri_handler(server, &connect_redirect_8);
-
-
-
-	ESP_LOGD(TAG,"Registering default error handler for 404");
-	httpd_register_err_handler(server, HTTPD_404_NOT_FOUND,&err_handler);
+    // OS captive checks receive a fixed redirect only. The landing page
+    // and all configuration requests still go through guarded().
+    const char *checks[]={"/mobile/status.php","/generate_204","/gen_204",
+        "/hotspot-detect.html","/library/test/success.html","/hotspotdetect.html","/success.txt","/ncsi.txt"};
+    for(unsigned i=0;i<sizeof checks/sizeof checks[0];i++){
+        httpd_uri_t u={.uri=checks[i],.method=HTTP_GET,.handler=portal_redirect};
+        protect(server,&u);
+    }
 
 }
 
@@ -150,7 +130,8 @@ esp_err_t http_server_start()
     strlcpy(rest_context->base_path, "/res/", sizeof(rest_context->base_path));
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 32;
+    config.max_uri_handlers = 40;
+    config.stack_size = 8192;
     config.max_open_sockets = 3;
 	config.lru_purge_enable = true;
 	config.backlog_conn = 1;
@@ -167,6 +148,7 @@ esp_err_t http_server_start()
     }
     else {
 		MEMTRACE_PRINT_DELTA_MESSAGE( "HTTP Server started. Registering common handlers");
+	admin_start(_server);
 	register_common_handlers(_server);
 		MEMTRACE_PRINT_DELTA_MESSAGE("Registering regular handlers");
 	register_regular_handlers(_server);

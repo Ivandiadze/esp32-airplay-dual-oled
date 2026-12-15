@@ -51,6 +51,12 @@ static inline const char* ssid_string(const wifi_sta_config_t* sta) {
 static inline const char* password_string(const wifi_sta_config_t* sta) {
     UINT_TO_STRING(sta->password);
 }
+#include "esp_system.h"
+static char setup_key[13];
+static unsigned key_ready;
+const char *wifi_setup_key(void){
+    return __atomic_load_n(&key_ready,__ATOMIC_ACQUIRE)?setup_key:NULL;
+}
 static inline const char* ap_ssid_string(const wifi_ap_record_t* ap) {
     UINT_TO_STRING(ap->ssid);
 }
@@ -904,11 +910,15 @@ esp_netif_t* network_wifi_config_ap() {
     }
     FREE_AND_NULL(value);
 
-    value = config_alloc_get_default(NVS_TYPE_STR, "ap_pwd", DEFAULT_AP_PASSWORD, 0);
-    if (value != NULL) {
-        strlcpy((char*)ap_config.ap.password, value, sizeof(ap_config.ap.password));
+    // Never use the upstream shared setup key. Generate once per boot.
+    if(!wifi_setup_key()){
+        static const char alphabet[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        uint8_t rnd[12];
+        esp_fill_random(rnd,sizeof rnd);
+        for(unsigned i=0;i<sizeof rnd;i++) setup_key[i]=alphabet[rnd[i]&31];
+        __atomic_store_n(&key_ready,1,__ATOMIC_RELEASE);
     }
-    FREE_AND_NULL(value);
+    strlcpy((char*)ap_config.ap.password,setup_key,sizeof ap_config.ap.password);
 
     value = config_alloc_get_default(NVS_TYPE_STR, "ap_channel", STR(CONFIG_DEFAULT_AP_CHANNEL), 0);
     if (value != NULL) {
@@ -919,7 +929,7 @@ esp_netif_t* network_wifi_config_ap() {
 
     ap_config.ap.authmode = AP_AUTHMODE;
     ap_config.ap.ssid_hidden = DEFAULT_AP_SSID_HIDDEN;
-    ap_config.ap.max_connection = DEFAULT_AP_MAX_CONNECTIONS;
+    ap_config.ap.max_connection = 1;
     ap_config.ap.beacon_interval = DEFAULT_AP_BEACON_INTERVAL;
 
     ESP_LOGD(TAG, "Auth Mode: %d", ap_config.ap.authmode);

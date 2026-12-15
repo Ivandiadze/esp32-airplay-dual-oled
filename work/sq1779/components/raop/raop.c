@@ -30,6 +30,7 @@
 #include "util.h"
 #include "raop.h"
 #include "rtp.h"
+#include "sender_gain.h"
 #include "dmap_parser.h"
 #include "log_util.h"
 
@@ -676,20 +677,22 @@ static bool handle_rtsp(raop_ctx_t *ctx, int sock)
 	} else if (!strcmp(method, "SET_PARAMETER")) {
 		char *p;
 
-		if (body && !strncasecmp(body, "volume:", 7)) {
-			p = body;
-			float volume = -144.0f;
-			if (sscanf(p, "%*[^:]:%f", &volume) != 1) volume = -144.0f;
-			LOG_INFO("[%p]: SET PARAMETER volume %f", ctx, volume);
-			volume = !(volume > -30.0f) ? 0 : volume >= 0 ? 1 : (1 + volume / 30);
+		const char *mime = kd_lookup(headers, "Content-Type");
+		bool params = body && len > 0 && (!mime || !strncasecmp(mime, "text/parameters", 15) ||
+		                                        !strncasecmp(mime, "text/plain", 10));
+		float volume;
+		if (params && sender_volume(body, len, &volume))
 			success = ctx->cmd_cb(RAOP_VOLUME, volume);
-		} else if (body && !strncasecmp(body, "progress:", 9)) {
+		if (params && (p=strcasestr(body, "progress:")) &&
+		    (p==body || p[-1]=='\n')) {
 			unsigned start, current, stop;
-			if (sscanf(body, "%*[^:]:%u/%u/%u", &start, &current, &stop) == 3) {
+			if (sscanf(p, "%*[^:]:%u/%u/%u", &start, &current, &stop) == 3) {
 				int elapsed = (int32_t)(current - start) / 44100 * 1000;
 				int duration = stop ? (int32_t)(stop - start) / 44100 * 1000 : 0;
 				success = ctx->cmd_cb(RAOP_PROGRESS, max(elapsed, 0), max(duration, 0));
 			}
+		} else if (params) {
+			// No more text fields.
 		} else if (body && ((p = kd_lookup(headers, "Content-Type")) != NULL) && !strcasecmp(p, "application/x-dmap-tagged")) {
 			struct metadata_s metadata;
 			dmap_settings settings = {

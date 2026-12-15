@@ -112,6 +112,19 @@ int packets(void){
     rtp_flush(&a,-1,0,false);
     buffer_put_packet(&a,50002,0,false,0,32);
     CHECK(starts==202 && !locks);
+    // A sender may resume with a fresh FLUSH boundary instead of RECORD.
+    rtp_pause(&a);
+    ticks+=60000;
+    a.synchro.time=ticks+500;
+    rtp_flush(&a,50005,100,false);
+    buffer_put_packet(&a,50004,0,false,0,32);
+    CHECK(starts==202);
+    buffer_put_packet(&a,50005,100,true,0,32);
+    CHECK(starts==203 && !a.paused && !locks);
+    rtp_pause(&a);
+    rtp_flush(&a,-1,0,false);
+    buffer_put_packet(&a,50006,200,true,0,32);
+    CHECK(starts==204 && !a.paused && !locks);
     return 0;
 }
 int timeout_test(void){

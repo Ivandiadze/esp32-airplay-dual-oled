@@ -4,6 +4,9 @@ components/display/core/gds_private.h
 components/display/core/ifaces/default_if_i2c.c
 components/display/display.c
 components/display/display.h
+components/display/panel.h
+components/display/panel_font.h
+components/display/sprites_xbm.h
 components/display/stereo_oled.c
 components/display/stereo_oled.h
 components/display/stereo_oled_cyrillic.h
@@ -13,9 +16,11 @@ components/raop/raop.h
 components/raop/raop_sink.c
 components/raop/rtp.c
 components/raop/rtp.h
+components/raop/sender_gain.h
 components/spotify/CMakeLists.txt
 components/squeezelite/decode_external.c
 components/squeezelite/output_i2s.c
+components/wifi-manager/admin.h
 components/wifi-manager/http_server_handlers.c
 components/wifi-manager/network_manager.c
 components/wifi-manager/network_manager_handlers.c

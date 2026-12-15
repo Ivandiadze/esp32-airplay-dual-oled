@@ -6,6 +6,44 @@ A small AirPlay receiver built around an ESP32-S3 N16R8, a PCM5102A DAC, and two
 
 *Display preview for firmware 1.2.2. The two SSD1306 panels each render 128 × 64 monochrome pixels.*
 
+[![Firmware 1.3.0](https://img.shields.io/badge/firmware-1.3.0-167d77)](https://github.com/Ivandiadze/esp32-airplay-dual-oled/releases/latest) · [Wiring](#wiring) · [First setup](#wi-fi-setup) · [Recovery](#password-recovery)
+
+## Version 1.3.0
+
+New receivers use a private setup network and a single phone form for the admin password and home Wi-Fi. The public images have no shared admin password. Existing installations keep their credentials and custom pin assignments. The screen design and audio path are unchanged from 1.2.2.
+
+### Install over USB in a browser
+
+1. Check the [wiring](#wiring) and connect both displays before first use. This build targets the **ESP32-S3 N16R8** board shown in the diagram. Use one power source and a USB data cable.
+2. Download **airplay-1.3.0-factory.bin** from the [latest release](https://github.com/Ivandiadze/esp32-airplay-dual-oled/releases/latest). Compare its SHA-256 with **SHA256SUMS.txt**. The factory file includes the bootloader, partition table, OTA selector, Recovery and application.
+3. For a blank board, open [Espressif ESP Tool](https://espressif.github.io/esptool-js/) in desktop Chrome or Edge. Connect to the board's serial port. If needed, hold BOOT, tap RESET and release BOOT. Confirm the detected chip is ESP32-S3.
+4. In Program select the factory file as the only image, set address **0x0** and write it. Leave power connected until complete. Reset the board. A full factory write replaces firmware and can clear credentials. On a used board, back up first and erase the full chip only if intentionally starting over.
+5. Continue with [phone setup](#wi-fi-setup). No desktop tools are needed after flashing.
+
+**Existing receiver** — use **airplay-1.3.0.bin** only for an application update on the matching S3 layout (OTA slot at 0x150000). Sign in, enter Recovery and upload the application. Do not upload the factory file there. Updating only the application leaves the previous Recovery and its security behavior in place. Save the original password before upgrading from 1.2.
+
+### Verification status
+
+Host tests cover setup, access controls, timers, audio and display rendering. The full blank-board install and the phone captive window still need physical validation. Check both OLEDs, sound, power cycling and password recovery after installation.
+
+## Version 1.2.2
+
+The left OLED shows Paused and a double bar in place of the phone while preserving the cassette, title and position. When a sender ends RTSP mid-track with TEARDOWN, the display keeps the last frame until sleep or a new connection (180 seconds if sleep is disabled). Intentional disconnection can look identical. This is a display hint only. The receiver releases the session immediately. Network failure and timeout still clear the playback screen. Build output is `outputs/airplay-1.2.2.bin`.
+
+## Version 1.2.1
+
+After PAUSE a subsequent FLUSH can rearm RTP without another RECORD. The sequence check still rejects packets older than the new boundary. Session timeouts are unchanged. The right OLED uses 16 full-width segments per channel with peak markers. The left panel keeps its reference layout. The application is `outputs/airplay-1.2.1.bin`.
+
+## Version 1.2.0
+
+This ESP32-S3 application retains the sender gain in RAM across pause and reconnect. It accepts multi-line SET_PARAMETER messages, honors mute and ramps the first 150 ms of output. Session deadlines and the pre-gain stereo tap are unchanged. The two SSD1306 panels use the supplied XBM sprites and a live native pixel renderer. Clock sync runs asynchronously. Set string keys `oled_sleep` (seconds, default 180, zero disables sleep) and `oled_tz` (POSIX TZ, default Berlin with DST) and restart. Setup, a new stream or an authenticated interaction wakes the panels.
+
+Legacy 1.2 builds generated a local initial password in `~/.config/dual-oled/setup-password`. Version 1.3 does not read that file. Existing NVS verifiers still work.
+
+**Trusted LAN only.** HTTP exposes credentials, cookies and commands to interception. Isolate administration from untrusted clients and never forward ports. An existing factory Recovery partition remains separate and can accept unauthenticated updates while active. Use it only on a trusted network. Neither credentials nor console commands belong in URLs.
+
+Run `python3 tests/regression.py`, `python3 tests/gain.py`, `python3 tests/panel.py`, `python3 tests/sleep.py` and `python3 tests/admin.py` on Linux with GCC. These host checks include golden hashes, simulated NVS/HTTP with stub crypto, and audio/session regressions. Real sender, sleep, provisioning, DAC and endurance tests require hardware.
+
 ## Version 1.1.0
 
 This release keeps the same pin assignments, display geometry, fonts, meter response and 16-bit I²S path. It targets the ESP32-S3 build described below. Keep the existing AirPlay-only command and NVS settings when updating a working unit.
@@ -17,11 +55,11 @@ This release keeps the same pin assignments, display geometry, fonts, meter resp
 - A missing right OLED is retried every five seconds. The cassette runs independently. After a failed frame transfer the SSD1306 driver retries a full frame after one second.
 - Open `/diagnostics` at the receiver’s current address to see firmware, uptime, last reset, AirPlay state, most recent session end and disconnect count. Session history is held in RAM. The same fields are available from `/status.json`.
 
-Each application identifies itself as `1.1.0-<digest>`. The suffix is derived from the build script, overlay manifest and source files. A separate SHA-256 identifies the binary. The script uses `~/squeezelite-dual-oled/squeezelite-v1.1` and checks the base revisions before copying the overlay. Set `AIRPLAY_OFFLINE=1` only with the checked-out dependencies and toolchain already installed.
+Each 1.1 application identifies itself as `1.1.0-<digest>`. The suffix is derived from the build script, overlay manifest and source files. A separate SHA-256 identifies the binary. The script uses `~/squeezelite-dual-oled/squeezelite-v1.1` and checks the base revisions before copying the overlay. Set `AIRPLAY_OFFLINE=1` only with the checked-out dependencies and toolchain already installed.
 
 ### Local network control
 
-The receiver runs its own HTTP server. The browser, PowerShell and other HTTP clients can use it while the board is powered independently. Use a trusted local network. The stock command interface uses plain HTTP and accepts commands without a login. Keep it off the public internet.
+The receiver runs its own HTTP server. The browser, PowerShell and other HTTP clients can use it while the board is powered independently. Use a trusted local network. Version 1.2 requires an authenticated cookie for commands and status. Keep it off the public internet.
 
 Use the current address from the router. The examples below use a placeholder. From the repository directory, run the following in PowerShell.
 
@@ -83,7 +121,16 @@ Set the DAC format jumper to I²S. Both OLEDs can use address 0x3C because they 
 
 ## Wi-Fi setup
 
-After the receiver boots, hold **BOOT** for five seconds. Join the temporary **squeezelite-…** Wi-Fi network on your phone and open **http://192.168.4.1**. Choose your local network and reconnect your phone to it. Holding BOOT during reset enters the ESP32 bootloader instead.
+1. On a new receiver, look at the left OLED. If setup is closed, wait for normal boot, then hold **BOOT for 5–11 seconds and release**. Holding BOOT during reset enters the serial bootloader.
+2. On the phone, join the displayed **squeezelite-…** network with the **KEY** printed on the OLED. The WPA2 key changes on reboot. Forget the saved network if the phone tries an older key. Stay connected even if the phone reports no internet.
+3. Use the phone's network sign-in window. If it does not open, visit **http://192.168.4.1/** on the phone. Enter the eight-digit **CODE**, a new admin password (16–96 UTF-8 bytes), your home 2.4 GHz Wi-Fi name and its password. Use a distinct admin password and keep it in your password manager.
+4. Tap **Save and connect** once. The receiver stores the admin verifier first. If Wi-Fi fails, reload the page and retry the network settings with the new admin password. Rejoin your home network when the LED turns green and select the receiver in AirPlay.
+
+The setup code is single-use and expires after five minutes. The web panel stores a salted PBKDF2-SHA256 verifier in flash. Wi-Fi credentials are separate and must remain usable by the radio. HTTP has no end-to-end encryption. Use a trusted network, avoid forwarded ports and keep the OLED private during setup. A device without a captive window or browser needs another phone, tablet or computer with a browser.
+
+### Password recovery
+
+With the unit running, hold **BOOT for at least 12 seconds and release**. Open the receiver's current address, enter the new OLED code in the first field and a new admin password in the second, then choose **Set with OLED code**. If the receiver is offline, first use the 5-second Wi-Fi setup gesture. The previous password stays valid until a replacement is saved. Successful replacement invalidates the previous session without erasing Wi-Fi or audio settings. Five failed attempts block authentication for one minute. Use `/account` to change your password or sign out.
 
 The onboard RGB LED on GPIO48 shows cyan during setup or connection, red after a connection error, and green after a successful connection. GPIO48 is the wiring assumption for this board. Once connected, select the receiver in the phone's AirPlay menu.
 
@@ -95,7 +142,7 @@ This repository contains the project-specific changes and a build script. The sc
 bash work/build-dual-oled-wsl.sh
 ```
 
-The application image is written to `outputs/squeezelite-dual-oled.bin`. The build log shows the full flash command and partition addresses for a fresh board. For an existing installation with the same partition layout, the application partition starts at `0x150000`.
+The build produces `outputs/airplay-1.3.0.bin`, `outputs/airplay-1.3.0-factory.bin` and `outputs/SHA256SUMS.txt`. Use the packaged factory image for a new board. For an existing installation with the same partition layout, the application partition starts at `0x150000`.
 
 | NVS setting | Example value |
 | --- | --- |

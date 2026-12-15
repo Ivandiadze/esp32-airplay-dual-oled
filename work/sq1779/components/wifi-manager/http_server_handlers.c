@@ -37,13 +37,7 @@ static const char TAG[] = "httpd_handlers";
 
 SemaphoreHandle_t http_server_config_mutex = NULL;
 extern RingbufHandle_t messaging;
-#define AUTH_TOKEN_SIZE 50
-typedef struct session_context {
-    char * auth_token;
-    bool authenticated;
-    char * sess_ip_address;
-    u16_t port;
-} session_context_t;
+// Authentication runs centrally before route dispatch.
 
 
 union sockaddr_aligned {
@@ -185,58 +179,6 @@ bool is_captive_portal_host_name(httpd_req_t *req){
     return request_contains_hostname;
 }
 
-/* Custom function to free context */
-void free_ctx_func(void *ctx)
-{
-	session_context_t * context = (session_context_t *)ctx;
-    if(context){
-	ESP_LOGD(TAG, "Freeing up socket context");
-	FREE_AND_NULL(context->auth_token);
-	FREE_AND_NULL(context->sess_ip_address);
-	free(context);
-    }
-}
-
-session_context_t* get_session_context(httpd_req_t *req){
-	bool newConnection=false;
-	if (! req->sess_ctx) {
-		ESP_LOGD(TAG,"New connection context. Allocating session buffer");
-		req->sess_ctx = malloc_init_external(sizeof(session_context_t));
-		req->free_ctx = free_ctx_func;
-		newConnection = true;
-		// get the remote IP address only once per session
-	}
-	session_context_t *ctx_data = (session_context_t*)req->sess_ctx;
-	FREE_AND_NULL(ctx_data->sess_ip_address);
-	ctx_data->sess_ip_address = http_alloc_get_socket_address(req, 0, &ctx_data->port);
-	if(newConnection){
-		ESP_LOGI(TAG, "serving %s to peer %s port %u", req->uri, ctx_data->sess_ip_address , ctx_data->port);
-	}
-	return (session_context_t *)req->sess_ctx;
-}
-
-bool is_user_authenticated(httpd_req_t *req){
-	session_context_t *ctx_data = get_session_context(req);
-
-	if(ctx_data->authenticated){
-		ESP_LOGD_LOC(TAG,"User is authenticated.");
-		return true;
-	}
-
-	ESP_LOGD(TAG, "Heap internal:%zu (min:%zu) external:%zu (min:%zu) dma:%zu (min:%zu)",
-			heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-			heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-			heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-			heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
-			heap_caps_get_free_size(MALLOC_CAP_DMA),
-			heap_caps_get_minimum_free_size(MALLOC_CAP_DMA));
-
-	// todo:  ask for user to authenticate
-	return false;
-}
-
-
-
 /* Copies the full path into destination buffer and returns
  * pointer to requested file name */
 static const char* get_path_from_uri(char *dest, const char *uri, size_t destsize)
@@ -341,12 +283,8 @@ int resource_get_index(const char * fileName){
 esp_err_t root_get_handler(httpd_req_t *req){
 	esp_err_t err = ESP_OK;
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "Accept-Encoding", "identity");
 
-    if(!is_user_authenticated(req)){
-	// todo:  send password entry page and return
-    }
 	int idx=-1;
 	if((idx=resource_get_index("index.html"))>=0){
 		const size_t file_size = (resource_map_end[idx] - resource_map_start[idx]);
@@ -408,10 +346,6 @@ esp_err_t resource_filehandler(httpd_req_t *req){
 esp_err_t ap_scan_handler(httpd_req_t *req){
     const char empty[] = "{}";
 	ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
 	network_async_scan();
 	esp_err_t err = set_content_type_from_req(req);
 	if(err == ESP_OK){
@@ -422,10 +356,6 @@ esp_err_t ap_scan_handler(httpd_req_t *req){
 
 esp_err_t console_cmd_get_handler(httpd_req_t *req){
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
     /* if we can get the mutex, write the last version of the AP list */
 	esp_err_t err = set_content_type_from_req(req);
 	cJSON * cmdlist = get_cmd_list();
@@ -450,10 +380,6 @@ esp_err_t console_cmd_post_handler(httpd_req_t *req){
 	esp_err_t err = post_handler_buff_receive(req);
 	if(err!=ESP_OK){
 		return err;
-	}
-	if(!is_user_authenticated(req)){
-		// todo:  redirect to login page
-		// return ESP_OK;
 	}
 	err = set_content_type_from_req(req);
 	if(err != ESP_OK){
@@ -496,10 +422,6 @@ esp_err_t console_cmd_post_handler(httpd_req_t *req){
 }
 esp_err_t ap_get_handler(httpd_req_t *req){
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
     /* if we can get the mutex, write the last version of the AP list */
 	esp_err_t err = set_content_type_from_req(req);
 	if( err == ESP_OK && network_status_lock_json_buffer(( TickType_t ) 200/portTICK_PERIOD_MS)){
@@ -524,10 +446,6 @@ esp_err_t ap_get_handler(httpd_req_t *req){
 
 esp_err_t config_get_handler(httpd_req_t *req){
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
 	esp_err_t err = set_content_type_from_req(req);
 	if(err == ESP_OK){
 		char * json = config_alloc_get_json(false);
@@ -591,10 +509,6 @@ esp_err_t config_post_handler(httpd_req_t *req){
     esp_err_t err = post_handler_buff_receive(req);
     if(err!=ESP_OK){
         return err;
-    }
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
     }
 	err = set_content_type_from_req(req);
 	if(err != ESP_OK){
@@ -726,10 +640,6 @@ esp_err_t connect_post_handler(httpd_req_t *req){
 	}
 
 	char *buf = ((rest_server_context_t *)(req->user_ctx))->scratch;
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
 	cJSON *root = cJSON_Parse(buf);
 
 	if(root==NULL){
@@ -757,7 +667,7 @@ esp_err_t connect_post_handler(httpd_req_t *req){
 		}
 	}
 
-	if(ssid !=NULL && strlen(ssid) <= MAX_SSID_SIZE && strlen(password) <= MAX_PASSWORD_SIZE  ){
+	if(ssid && *ssid && password && strlen(ssid) <= MAX_SSID_SIZE && strlen(password) <= MAX_PASSWORD_SIZE){
 		network_async_connect(ssid, password);
 		httpd_resp_send(req, (const char *)success, strlen(success));
 	}
@@ -773,10 +683,6 @@ esp_err_t connect_post_handler(httpd_req_t *req){
 esp_err_t connect_delete_handler(httpd_req_t *req){
 	char success[]="{}";
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
 	esp_err_t err = set_content_type_from_req(req);
 	if(err != ESP_OK){
 		return err;
@@ -789,10 +695,6 @@ esp_err_t connect_delete_handler(httpd_req_t *req){
 esp_err_t reboot_ota_post_handler(httpd_req_t *req){
 	char success[]="{}";
 	ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
     esp_err_t err = set_content_type_from_req(req);
 	if(err != ESP_OK){
 		return err;
@@ -805,10 +707,6 @@ esp_err_t reboot_ota_post_handler(httpd_req_t *req){
 esp_err_t reboot_post_handler(httpd_req_t *req){
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
     char success[]="{}";
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
     esp_err_t err = set_content_type_from_req(req);
 	if(err != ESP_OK){
 		return err;
@@ -820,10 +718,6 @@ esp_err_t reboot_post_handler(httpd_req_t *req){
 esp_err_t recovery_post_handler(httpd_req_t *req){
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
     char success[]="{}";
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
     esp_err_t err = set_content_type_from_req(req);
 	if(err != ESP_OK){
 		return err;
@@ -839,10 +733,6 @@ esp_err_t flash_post_handler(httpd_req_t *req){
 	if(is_recovery_running){
 		ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
 		char success[]="File uploaded. Flashing started.";
-		if(!is_user_authenticated(req)){
-			// todo:  redirect to login page
-			// return ESP_OK;
-		}
 		err = httpd_resp_set_type(req, HTTPD_TYPE_TEXT);
 		if(err != ESP_OK){
 			return err;
@@ -1083,10 +973,6 @@ esp_err_t redirect_ev_handler(httpd_req_t *req){
 
 esp_err_t messages_get_handler(httpd_req_t *req){
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
     esp_err_t err = set_content_type_from_req(req);
 	if(err != ESP_OK){
 		return err;
@@ -1109,13 +995,15 @@ esp_err_t diagnostics_get_handler(httpd_req_t *req) {
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
         "<title>AirPlay diagnostics</title><style>body{background:#101820;color:#eef6fa;font:17px system-ui;"
         "max-width:32rem;margin:8vh auto;padding:1rem}pre{line-height:2;color:#65e8ff;white-space:pre-wrap}</style>"
-        "<h2>AirPlay diagnostics</h2><pre id=values>Connecting...</pre><a style='color:white' href='/'>Settings</a>"
+        "<h2>AirPlay diagnostics</h2><a href='/account' style='color:white'>Password / logout</a><pre id=values>Connecting...</pre><a style='color:white' href='/'>Settings</a>"
         "<script>const out=document.getElementById('values');async function poll(){try{"
         "const r=await fetch('/status.json',{cache:'no-store',signal:AbortSignal.timeout(6000)});"
         "if(!r.ok)throw Error();const v=await r.json();out.textContent="
         "['Firmware  '+v.version,'Uptime  '+v.uptime_s+' s','Last reset  '+v.reset_reason,"
         "'AirPlay  '+(v.airplay_state||'off'),'Last session end  '+(v.airplay_last_end||'-'),"
-        "'Disconnects  '+(v.disconnect_count||0)].join('\\n')"
+        "'Build  '+v.build_date,'IP / RSSI  '+v.ip+' / '+v.rssi,'Free RAM / PSRAM  '+v.internal_free+' / '+v.psram_free,"
+        "'Gain Q16 / mute / I2S  '+v.gain_q16+' / '+v.muted+' / '+v.i2s,'NTP / OLED  '+v.ntp_synced+' / '+v.oled,"
+        "'Reconnects  '+v.reconnects,'Recent  '+v.events,'Disconnects  '+(v.disconnect_count||0)].join('\\n')"
         "}catch(e){out.textContent='Receiver unavailable. Retrying...'}finally{setTimeout(poll,4000)}}poll()</script>";
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -1124,10 +1012,6 @@ esp_err_t diagnostics_get_handler(httpd_req_t *req) {
 
 esp_err_t status_get_handler(httpd_req_t *req){
     ESP_LOGD_LOC(TAG, "serving [%s]", req->uri);
-    if(!is_user_authenticated(req)){
-	// todo:  redirect to login page
-	// return ESP_OK;
-    }
     esp_err_t err = set_content_type_from_req(req);
 	if(err != ESP_OK){
 		return err;

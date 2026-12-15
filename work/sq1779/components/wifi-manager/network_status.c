@@ -11,6 +11,14 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 
+#include <time.h>
+#include "esp_heap_caps.h"
+extern unsigned airplay_gain(void) __attribute__((weak));
+extern int airplay_i2s_active(void) __attribute__((weak));
+extern unsigned airplay_reconnects(void) __attribute__((weak));
+extern void airplay_events(char*,size_t) __attribute__((weak));
+extern int oled_mode(void) __attribute__((weak));
+extern int clock_synced(void) __attribute__((weak));
 // The recovery application has no AirPlay sink.
 extern const char *airplay_state_name(void) __attribute__((weak));
 extern const char *airplay_end_reason(void) __attribute__((weak));
@@ -126,6 +134,27 @@ char* network_status_alloc_get_ip_info_json() {
     cjson_update_string(&ip_info_cjson, "reset_reason", reset_name());
     if (airplay_state_name) cjson_update_string(&ip_info_cjson, "airplay_state", airplay_state_name());
     if (airplay_end_reason) cjson_update_string(&ip_info_cjson, "airplay_last_end", airplay_end_reason());
+        cjson_update_string(&ip_info_cjson,"build_date",__DATE__ " " __TIME__);
+    cjson_update_number(&ip_info_cjson,"internal_free",heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    cjson_update_number(&ip_info_cjson,"psram_free",heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    if(airplay_gain){
+        unsigned gain=airplay_gain();
+        cjson_update_number(&ip_info_cjson,"gain_q16",gain);
+        cjson_update_number(&ip_info_cjson,"muted",!gain);
+    }
+    if(airplay_i2s_active)cjson_update_number(&ip_info_cjson,"i2s",airplay_i2s_active());
+    if(airplay_reconnects)cjson_update_number(&ip_info_cjson,"reconnects",airplay_reconnects());
+    if(airplay_events){
+        char log[180];
+        airplay_events(log,sizeof log);
+        cjson_update_string(&ip_info_cjson,"events",log);
+    }
+    if(oled_mode){
+        static const char *modes[]={"idle","connecting","playing","paused","disconnecting","error","sleep"};
+        int mode=oled_mode();
+        if((unsigned)mode<7)cjson_update_string(&ip_info_cjson,"oled",modes[mode]);
+    }
+    cjson_update_number(&ip_info_cjson,"ntp_synced",clock_synced&&clock_synced());
     return cJSON_PrintUnformatted(ip_info_cjson);
 }
 
