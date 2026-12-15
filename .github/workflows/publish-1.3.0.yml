@@ -1,0 +1,34 @@
+name: Publish AirPlay 1.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-1.3.0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Ivandiadze/esp32-airplay-dual-oled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the two published images and attach them to v1.3.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for name in airplay-1.3.0.bin airplay-1.3.0-factory.bin SHA256SUMS.txt; do
+            gh api "repos/$GH_REPO/contents/firmware/1.3.0/$name?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > "$name"
+          done
+          sha256sum -c SHA256SUMS.txt
+          gh release create v1.3.0 --target "$GITHUB_SHA" --latest --title 'AirPlay Dual OLED 1.3.0 — Phone setup' \
+            --notes 'First setup combines Wi-Fi and the admin password in one phone form. Use the OLED key and one-time code. HTTP is unencrypted, so use a trusted network.
+
+          **New ESP32-S3 N16R8** — write airplay-1.3.0-factory.bin at 0x0. This can erase settings.
+
+          **Compatible receiver** — upload airplay-1.3.0.bin through Recovery. Keep your existing admin password.
+
+          [Wiring, browser installation and recovery](https://github.com/Ivandiadze/esp32-airplay-dual-oled/blob/v1.3.0/README.md)
+
+          Host tests passed. Physical first-boot and phone setup validation is pending.' \
+            airplay-1.3.0.bin airplay-1.3.0-factory.bin SHA256SUMS.txt
