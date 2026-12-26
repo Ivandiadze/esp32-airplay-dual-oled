@@ -33,7 +33,7 @@ static uint32_t ticks;
 #define LOG_DEBUG(...)
 #define LOG_SDEBUG(...)
 #define max(x,y) ((x)>(y)?(x):(y))
-#define RESEND_TO 60
+#define RESEND_TO 100
 #define RAOP_SAMPLE_RATE 44100
 #define RTP_SYNC 1
 #define NTP_SYNC 2
@@ -44,11 +44,13 @@ static uint32_t ticks;
 #define pthread_mutex_unlock(m) --locks
 static int locks, starts, sounds;
 static unsigned first_sound;
-static u8_t silence_frame[1408];
-typedef struct { int ready, missed, len; unsigned rtptime,last_resend; int data[1]; } abuf_t;
+extern void *memset(void *,int,size_t);
+extern void audio_event(unsigned,unsigned) __attribute__((weak));
+typedef struct { int ready, missed, len; unsigned rtptime,last_resend; s16_t data[704]; } abuf_t;
 typedef struct {
     int state,first_seqno,latency,frame_size;
-    bool paused,wait_record,start_pending;
+    bool paused,wait_record,start_pending,fade_next;
+    s16_t tail_pcm[2];
     uint32_t last_control,last_udp;
     seq_t ab_read,ab_write;
     unsigned resent_req,resent_rec,silent_frames,discarded,in_frames,out_frames;
@@ -63,9 +65,12 @@ static void audio(const u8_t *p,unsigned n,unsigned at){
     if (!sounds++) first_sound=at;
 }
 static void buffer_push_packet(rtp_t *ctx);
-static int alac_decode(rtp_t *c,int *dest,char *b,int n){return n;}
-static bool rtp_request_resend(rtp_t *ctx,seq_t a,seq_t b){return true;}
+static int alac_decode(rtp_t *c,s16_t *dest,char *b,int n){return n;}
+static unsigned requests,req_a,req_b;
+static bool rtp_request_resend(rtp_t *ctx,seq_t a,seq_t b){requests++;req_a=a;req_b=b;return true;}
 '''
+code += rtp[rtp.index('// Boot totals'):rtp.index('// End audio metrics')]
+code += rtp[rtp.index('// Packet repair.'):rtp.index('// End packet repair')]
 for sig in ('static int seq_order(seq_t a, seq_t b) {',
             'static void buffer_reset(abuf_t *audio_buffer) {',
             'bool rtp_flush(rtp_t *ctx, int seqno, unsigned int rtptime, bool exit_locked)\n{',
@@ -125,6 +130,54 @@ int packets(void){
     rtp_flush(&a,-1,0,false);
     buffer_put_packet(&a,50006,200,true,0,32);
     CHECK(starts==204 && !a.paused && !locks);
+    rtp_t d=receiver();
+    ticks=1000;
+    rtp_record(&d,11,0);
+    buffer_put_packet(&d,11,0,false,0,32);
+    unsigned gaps=airplay_metric(D_GAPS), recovered=airplay_metric(D_RECOVER);
+    buffer_put_packet(&d,13,704,false,0,32);
+    CHECK(airplay_metric(D_GAPS)==gaps+1);
+    buffer_put_packet(&d,12,352,false,0,32);
+    CHECK(airplay_metric(D_RECOVER)==recovered+1);
+    sample_queue(&d);
+    CHECK(airplay_metric(D_READY)==1 && airplay_metric(D_CAP)==buffer_frames);
+    unsigned silence=airplay_metric(D_SILENCE),late=airplay_metric(D_LATE);
+    ticks=1480;
+    buffer_put_packet(&d,15,1408,false,0,32);
+    CHECK(airplay_metric(D_SILENCE)==silence+1);
+    buffer_put_packet(&d,14,1056,false,0,32);
+    CHECK(airplay_metric(D_LATE)==late+1);
+    unsigned drop=airplay_metric(D_DROP);
+    ticks=1800;
+    buffer_put_packet(&d,16,1760,false,0,32);
+    CHECK(airplay_metric(D_DROP)==drop+1 && !locks);
+    rtp_t test=receiver();
+    test.ab_read=65535;test.ab_write=2;
+    test.audio_buffer[31].ready=1;
+    requests=0;
+    retry_gaps(&test,99);CHECK(!requests);
+    retry_gaps(&test,100);CHECK(requests==1 && req_a==0 && req_b==1);
+    retry_gaps(&test,101);CHECK(requests==1);
+    test.audio_buffer[31].ready=0;
+    retry_gaps(&test,200);CHECK(requests==2 && req_a==65535 && req_b==1);
+    test.audio_buffer[0].ready=1;
+    retry_gaps(&test,300);CHECK(requests==4 && req_a==1 && req_b==1);
+    test.ab_read=0;test.ab_write=1;test.audio_buffer[0].ready=0;
+    test.audio_buffer[0].last_resend=UINT32_MAX-49;
+    retry_gaps(&test,50);CHECK(requests==5 && req_a==0 && req_b==0);
+    abuf_t f={.len=1408};
+    for(int i=0;i<704;i+=2){f.data[i]=24000;f.data[i+1]=-24000;}
+    emit_pcm(&test,&f,0,0);
+    CHECK(test.tail_pcm[0]==24000 && test.tail_pcm[1]==-24000);
+    emit_pcm(&test,&f,0,1);
+    CHECK(f.data[0]==23625 && f.data[1]==-23625 && test.fade_next);
+    for(int i=126;i<704;i++)CHECK(!f.data[i]);
+    emit_pcm(&test,&f,0,1);
+    for(int i=0;i<704;i++)CHECK(!f.data[i]);
+    for(int i=0;i<704;i++)f.data[i]=32000;
+    emit_pcm(&test,&f,0,0);
+    CHECK(f.data[0]==500 && f.data[126]==32000 && f.data[703]==32000 && !test.fade_next);
+    CHECK(!locks);
     return 0;
 }
 int timeout_test(void){

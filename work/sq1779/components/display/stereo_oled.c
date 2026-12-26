@@ -16,6 +16,20 @@
 #include <time.h>
 #include "panel.h"
 static int current_mode;
+static unsigned blank_start;
+void oled_test_blank(int off){
+    __atomic_store_n(&blank_start,off?(unsigned)xTaskGetTickCount()|1U:0,__ATOMIC_RELAXED);
+}
+int oled_test_seconds(void){
+    unsigned start=__atomic_load_n(&blank_start,__ATOMIC_RELAXED);
+    if(!start) return 0;
+    unsigned elapsed=((unsigned)xTaskGetTickCount()|1U)-start;
+    if(elapsed>=pdMS_TO_TICKS(120000)){
+        __atomic_compare_exchange_n(&blank_start,&start,0,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+        return 0;
+    }
+    return 120-elapsed/configTICK_RATE_HZ;
+}
 static unsigned touched;
 void oled_touch(void){ __atomic_add_fetch(&touched,1,__ATOMIC_RELAXED); }
 int oled_mode(void){return __atomic_load_n(&current_mode,__ATOMIC_RELAXED);}
@@ -160,6 +174,7 @@ extern const char *airplay_state_name(void) __attribute__((weak));
 extern const char *airplay_end_reason(void) __attribute__((weak));
 static int prior=-1;
 void oled_setup_wake(struct GDS_Device *screen){
+    oled_test_blank(0);
     oled_touch();
     if(prior==P_SLEEP) GDS_DisplayOn(screen);
     prior=-1;
@@ -202,6 +217,11 @@ void stereo_oled_cassette(struct GDS_Device *screen,const char *title,unsigned e
     }else if(mode!=P_PAUSE) animation=0;
     prev_tick=now;
     old=mode;
+    if(oled_test_seconds()){
+        __atomic_store_n(&current_mode,P_SLEEP,__ATOMIC_RELAXED);
+        show_panel(screen,P_SLEEP,&prior);
+        return;
+    }
     if(timeout && (now-last)/configTICK_RATE_HZ>=timeout) mode=P_SLEEP;
     if(mode==P_SLEEP && hold_pause){
         hold_pause=false;

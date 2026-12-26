@@ -6,27 +6,39 @@ A small AirPlay receiver built around an ESP32-S3 N16R8, a PCM5102A DAC, and two
 
 *Display preview for firmware 1.2.2. The two SSD1306 panels each render 128 × 64 monochrome pixels.*
 
-[![Firmware 1.3.0](https://img.shields.io/badge/firmware-1.3.0-167d77)](#firmware-downloads) · [Wiring](#wiring) · [First setup](#wi-fi-setup) · [Recovery](#password-recovery)
+[![Firmware 1.3.3](https://img.shields.io/badge/firmware-1.3.3-167d77)](#firmware-downloads) · [Wiring](#wiring) · [First setup](#wi-fi-setup) · [Recovery](#password-recovery)
 
 ## Firmware downloads
 
-- [Update an existing receiver](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.0/airplay-1.3.0.bin) — `airplay-1.3.0.bin`
-- [Install on a blank board](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.0/airplay-1.3.0-factory.bin) — `airplay-1.3.0-factory.bin`
-- [SHA-256 checksums](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.0/SHA256SUMS.txt) — `SHA256SUMS.txt`
+- [Update an existing receiver](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.3/airplay-1.3.3.bin) — `airplay-1.3.3.bin`
+- [Install on a blank board](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.3/airplay-1.3.3-factory.bin) — `airplay-1.3.3-factory.bin`
+- [SHA-256 checksums](https://raw.githubusercontent.com/Ivandiadze/esp32-airplay-dual-oled/main/firmware/1.3.3/SHA256SUMS.txt) — `SHA256SUMS.txt`
 
-## Version 1.3.0
+## Version 1.3.3
 
-New receivers use a private setup network and a single phone form for the admin password and home Wi-Fi. The public images have no shared admin password. Existing installations keep their credentials and custom pin assignments. The screen design and audio path are unchanged from 1.2.2.
+[Latest release](https://github.com/Ivandiadze/esp32-airplay-dual-oled/releases/latest) · [Enclosure CAD](Case_design.STEP)
+
+This release fixes retries at the end of the packet queue and across sequence rollover. It retries missing packets sooner and uses short fades when recovery fails. The display layout and wiring are unchanged.
+
+Open **/diagnostics** on the receiver to check the latest 32 audio events. Start with normal playback. The local tone is optional and requires confirmation.
+
+- [1.3.3 packet recovery and event log](docs/diagnostics-1.3.3.md)
+- [1.3.2 volume smoothing and I2S output checks](docs/diagnostics-1.3.2.md)
+- [1.3.1 live Wi-Fi signal, AirPlay counters and OLED test](docs/diagnostics-1.3.1.md)
+
+### Setup introduced in 1.3.0
+
+New receivers use a private setup network and a single phone form for the admin password and home Wi-Fi. The public images have no shared admin password. Existing installations keep their credentials and custom pin assignments.
 
 ### Install over USB in a browser
 
 1. Check the [wiring](#wiring) and connect both displays before first use. This build targets the **ESP32-S3 N16R8** board shown in the diagram. Use one power source and a USB data cable.
-2. Download **airplay-1.3.0-factory.bin** from [Firmware downloads](#firmware-downloads). Compare its SHA-256 with **SHA256SUMS.txt**. The factory file includes the bootloader, partition table, OTA selector, Recovery and application.
+2. Download **airplay-1.3.3-factory.bin** from [Firmware downloads](#firmware-downloads). Compare its SHA-256 with **SHA256SUMS.txt**. The factory file includes the bootloader, partition table, OTA selector, Recovery and application.
 3. For a blank board, open [Espressif ESP Tool](https://espressif.github.io/esptool-js/) in desktop Chrome or Edge. Connect to the board's serial port. If needed, hold BOOT, tap RESET and release BOOT. Confirm the detected chip is ESP32-S3.
 4. In Program select the factory file as the only image, set address **0x0** and write it. Leave power connected until complete. Reset the board. A full factory write replaces firmware and can clear credentials. On a used board, back up first and erase the full chip only if intentionally starting over.
 5. Continue with [phone setup](#wi-fi-setup). No desktop tools are needed after flashing.
 
-**Existing receiver** — use **airplay-1.3.0.bin** only for an application update on the matching S3 layout (OTA slot at 0x150000). Sign in, enter Recovery and upload the application. Do not upload the factory file there. Updating only the application leaves the previous Recovery and its security behavior in place. Save the original password before upgrading from 1.2.
+**Existing receiver** — use **airplay-1.3.3.bin** only for an application update on the matching S3 layout (OTA slot at 0x150000). Sign in, enter Recovery and upload the application. Do not upload the factory file there. Updating only the application leaves the previous Recovery and its security behavior in place. Save the original password before upgrading from 1.2.
 
 ### Verification status
 
@@ -48,7 +60,7 @@ Legacy 1.2 builds generated a local initial password in `~/.config/dual-oled/set
 
 **Trusted LAN only.** HTTP exposes credentials, cookies and commands to interception. Isolate administration from untrusted clients and never forward ports. An existing factory Recovery partition remains separate and can accept unauthenticated updates while active. Use it only on a trusted network. Neither credentials nor console commands belong in URLs.
 
-Run `python3 tests/regression.py`, `python3 tests/gain.py`, `python3 tests/panel.py`, `python3 tests/sleep.py` and `python3 tests/admin.py` on Linux with GCC. These host checks include golden hashes, simulated NVS/HTTP with stub crypto, and audio/session regressions. Real sender, sleep, provisioning, DAC and endurance tests require hardware.
+Run `python3 tests/output_audio.py`, `python3 tests/audio_history.py`, `node tests/diagnostic-page.js`, `node tests/setup-form.js`, `python3 tests/regression.py`, `python3 tests/gain.py`, `python3 tests/panel.py`, `python3 tests/sleep.py` and `python3 tests/admin.py` on Linux with GCC and Node.js. These host checks include golden hashes, simulated NVS/HTTP with stub crypto, and audio/session regressions. Real sender, sleep, provisioning, DAC and endurance tests require hardware.
 
 ## Version 1.1.0
 
@@ -80,7 +92,7 @@ $ip = Read-Host "Receiver IPv4 address"
 
 | Request | Purpose |
 | --- | --- |
-| `GET /diagnostics` | Human-readable status, refreshed every four seconds |
+| `GET /diagnostics` | Human-readable status, refreshed every two seconds |
 | `GET /status.json` | Firmware build ID, uptime, AirPlay state and recent reset or disconnect information |
 | `GET /commands.json` | Commands registered with the web UI |
 | `POST /commands.json` | Queue a console command using a JSON body such as `{"command":"free"}` |
@@ -148,7 +160,7 @@ This repository contains the project-specific changes and a build script. The sc
 bash work/build-dual-oled-wsl.sh
 ```
 
-The build produces `outputs/airplay-1.3.0.bin`, `outputs/airplay-1.3.0-factory.bin` and `outputs/SHA256SUMS.txt`. Use the packaged factory image for a new board. For an existing installation with the same partition layout, the application partition starts at `0x150000`.
+The build produces `outputs/airplay-1.3.3.bin`, `outputs/airplay-1.3.3-factory.bin` and `outputs/SHA256SUMS.txt`. Use the packaged factory image for a new board. For an existing installation with the same partition layout, the application partition starts at `0x150000`.
 
 | NVS setting | Example value |
 | --- | --- |

@@ -41,6 +41,12 @@ decl = re.search(rb"const static char super_secret_key\[\] =[^;]*;", raw)
 if not decl:
     raise SystemExit("Cannot find pinned upstream RAOP declaration")
 (dest / "components/raop/raop_upstream_key.inc").write_bytes(decl.group() + b"\n")
+# The two ELFs share the audio component. Link the full web panel only with the main app.
+app_unit = "components/platform_console/app_squeezelite/cmd_squeezelite.c"
+unit = subprocess.check_output(["git", "-C", str(dest), "show", "HEAD:"+app_unit])
+unit += b'\n#include "../../squeezelite/diagnostic_page.h"\n'
+if (dest/app_unit).read_bytes() != unit:
+    (dest/app_unit).write_bytes(unit)
 names = (work / "overlay-files.txt").read_text().splitlines()
 if sorted(names) != sorted(p.relative_to(work / "sq1779").as_posix()
                            for p in (work / "sq1779").rglob("*")
@@ -59,7 +65,7 @@ PY
 build_id=$(cd "$work_dir" && { sha256sum build-dual-oled-wsl.sh overlay-files.txt
     while IFS= read -r f; do sha256sum "sq1779/$f"; done < overlay-files.txt
 } | sha256sum | cut -c1-10)
-export PROJECT_VER="1.3.0-$build_id"
+export PROJECT_VER="1.3.3-$build_id"
 printf 'AirPlay firmware %s\n' "$PROJECT_VER"
 
 export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-$HOME/.espressif}"
@@ -120,5 +126,5 @@ if not any(t == 0 and st == 16 and offset == 0x150000 and size >= len(image)
     raise SystemExit("Application does not fit the expected OTA partition")
 print("Image verified:", sys.argv[2], len(image), "bytes")
 PY
-cp -- "$build_dir/squeezelite.bin" "$work_dir/../outputs/airplay-1.3.0.bin"
+cp -- "$build_dir/squeezelite.bin" "$work_dir/../outputs/airplay-1.3.3.bin"
 python "$work_dir/package-release.py" "$build_dir" "$work_dir/../outputs"

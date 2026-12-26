@@ -73,6 +73,12 @@ void register_regular_handlers(httpd_handle_t server){
 	extern esp_err_t diagnostics_get_handler(httpd_req_t *req);
 	httpd_uri_t diag_get = { .uri = "/diagnostics", .method = HTTP_GET, .handler = diagnostics_get_handler, .user_ctx = rest_context };
 	protect(server, &diag_get);
+    extern esp_err_t oled_test_handler(httpd_req_t *);
+    httpd_uri_t blank_post = { .uri="/oled-test", .method=HTTP_POST, .handler=oled_test_handler, .user_ctx=rest_context };
+    protect(server,&blank_post);
+    extern esp_err_t local_audio_handler(httpd_req_t *);
+    httpd_uri_t audio_post={.uri="/audio-test",.method=HTTP_POST,.handler=local_audio_handler,.user_ctx=rest_context};
+    protect(server,&audio_post);
 	httpd_uri_t messages_get = { .uri = "/messages.json", .method = HTTP_GET, .handler = messages_get_handler, .user_ctx = rest_context };
 	protect(server, &messages_get);
 

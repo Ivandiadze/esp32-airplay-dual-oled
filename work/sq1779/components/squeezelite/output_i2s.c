@@ -48,6 +48,7 @@ sure that using rate_delay would fix that
 #include "accessors.h"
 #include "equalizer.h"
 #include "stereo_oled.h"
+#include <math.h>
 #include "globdefs.h"
 
 #define LOCK   mutex_lock(outputbuf->mutex)
@@ -118,6 +119,97 @@ static struct {
 	u8_t *buf;
 } spdif;
 static size_t dma_buf_frames;
+
+// Diagnostic DSP, also exercised on the host.
+static unsigned queue_left(unsigned capacity, unsigned elapsed, unsigned rate) {
+    if (!rate || elapsed>=1000) return 0;
+    unsigned consumed=elapsed*rate/1000;
+    return capacity>consumed ? capacity-consumed : 0;
+}
+struct volume_slide {int current,from,target; unsigned pos,len; bool valid;};
+static struct volume_slide slide;
+static bool slide_stereo(ISAMPLE_T *p,unsigned frames,int left,int right,unsigned flags,unsigned rate){
+    if(left!=right || left<0 || left>65536 || flags || !rate) {slide.valid=false;return false;}
+    if(!slide.valid) {
+        slide=(struct volume_slide){.valid=true,.current=left,.target=left};
+        return false;
+    }
+    if(left!=slide.target){
+        slide.from=slide.current; slide.target=left; slide.pos=0; slide.len=rate/40;
+    }
+    if(slide.pos>=slide.len)return false;
+    for(unsigned i=0;i<frames;i++){
+        if(slide.pos<slide.len){
+            ++slide.pos;
+            slide.current=slide.from+((slide.target-slide.from)*(int)slide.pos)/(int)slide.len;
+        }
+        for(unsigned c=0;c<2;c++)p[2*i+c]=(ISAMPLE_T)(((int64_t)p[2*i+c]*slide.current)>>16);
+    }
+    return true;
+}
+// Fixed low level, 20 ms linear fades, phase continuous across blocks.
+static void local_pcm(ISAMPLE_T *p,unsigned n,unsigned rate,unsigned start,unsigned total,bool tone){
+    const unsigned fade=rate/50;
+    for(unsigned i=0;i<n;i++){
+        unsigned k=start+i;
+        ISAMPLE_T value=0;
+        if(tone && k<total && fade){
+            unsigned edge=k<total-1-k?k:total-1-k;
+            float env=edge<fade?(float)edge/fade:1.0f;
+            float phase=(float)(((uint64_t)k*1000)%rate)/rate;
+            value=(ISAMPLE_T)(sinf(6.28318530718f*phase)*env*(sizeof(ISAMPLE_T)==2?1024.f:67108864.f));
+        }
+        p[2*i]=p[2*i+1]=value;
+    }
+}
+// End diagnostic DSP
+#include "esp_timer.h"
+#include "freertos/queue.h"
+static QueueHandle_t tx_events;
+enum { PCM_MS, STARVE, SHORT_WRITE, WRITE_ERR, DMA_ERR, QUEUE_OVF, SYNC_SKIP, SYNC_PAUSE, GAIN_CHANGE, LOCAL_MODE, LOCAL_SEC, METRIC_COUNT };
+static unsigned stats_audio[METRIC_COUNT],last_audio[METRIC_COUNT];
+static void metric_set(unsigned i,unsigned v){__atomic_store_n(&stats_audio[i],v,__ATOMIC_RELAXED);}
+unsigned output_metric(unsigned i){
+    if(i>=2*METRIC_COUNT)return 0;
+    return __atomic_load_n(i<METRIC_COUNT?&stats_audio[i]:&last_audio[i-METRIC_COUNT],__ATOMIC_RELAXED);
+}
+unsigned pcm_queue_ms(void){return output_metric(PCM_MS);}
+extern void audio_event(unsigned,unsigned) __attribute__((weak));
+static void metric_hit(unsigned i){
+    if(audio_event && i>=STARVE && i<=GAIN_CHANGE)audio_event(i+4,1);
+    __atomic_store_n(&last_audio[i],(unsigned)(esp_timer_get_time()/1000),__ATOMIC_RELAXED);
+    __atomic_fetch_add(&stats_audio[i],1,__ATOMIC_RELAXED);
+}
+void note_airplay_sync(int correction){metric_hit(correction<0?SYNC_SKIP:SYNC_PAUSE);}
+static void read_tx_events(void){
+    i2s_event_t event;
+    while(tx_events && xQueueReceive(tx_events,&event,0)==pdTRUE){
+        if(event.type==I2S_EVENT_DMA_ERROR)metric_hit(DMA_ERR);
+        if(event.type==I2S_EVENT_TX_Q_OVF)metric_hit(QUEUE_OVF);
+    }
+}
+static unsigned local_cursor,local_rate;
+static int64_t local_deadline;
+static void cancel_local(void){
+    metric_set(LOCAL_MODE,0);metric_set(LOCAL_SEC,0);local_cursor=0;
+}
+int request_local_audio(unsigned mode){
+    if(!outputbuf || !running || mode>2)return 0;
+    LOCK;
+    int ok=!mode || (output.state<=OUTPUT_STOPPED && !spdif.enabled && !output_metric(LOCAL_MODE)
+                     && i2s_config.sample_rate>=8000 && i2s_config.sample_rate<=192000);
+    if(ok){
+        cancel_local();
+        if(mode){
+            local_rate=i2s_config.sample_rate;
+            local_deadline=esp_timer_get_time()+30000000LL;
+            metric_set(LOCAL_SEC,30);metric_set(LOCAL_MODE,mode);
+        }
+    }
+    UNLOCK;
+    return ok;
+}
+
 static TaskHandle_t output_i2s_task;
 static struct {
 	int gpio, active;
@@ -384,7 +476,8 @@ void output_init_i2s(log_level level, char *device, unsigned output_buf_size, ch
         LOG_INFO("configuring MCLK on GPIO %d", i2s_dac_pin.mck_io_num);
 #endif    
        
-		res |= i2s_driver_install(CONFIG_I2S_NUM, &i2s_config, 0, NULL);
+		tx_events=NULL;
+        res |= i2s_driver_install(CONFIG_I2S_NUM, &i2s_config, 24, &tx_events);
 		res |= i2s_set_pin(CONFIG_I2S_NUM, &i2s_dac_pin);
         	
 		if (res == ESP_OK && mute_control.gpio >= 0) {
@@ -501,14 +594,17 @@ static int _i2s_write_frames(frames_t out_frames, bool silence, s32_t gainL, s32
 		}
 		
 		stereo_oled_samples(outputbuf->readp, out_frames, BYTES_PER_FRAME == 8);
-		_apply_gain(outputbuf, out_frames, gainL, gainR, flags);
+		if(slide.valid && gainL!=slide.target && gainL==gainR)metric_hit(GAIN_CHANGE);
+        if(!slide_stereo((ISAMPLE_T*)outputbuf->readp,out_frames,gainL,gainR,flags,output.current_sample_rate))
+            _apply_gain(outputbuf, out_frames, gainL, gainR, flags);
 #if CONFIG_AIRPLAY_SINK
 		extern void airplay_ramp(ISAMPLE_T *, unsigned) __attribute__((weak));
 		if (airplay_ramp) airplay_ramp((ISAMPLE_T *)outputbuf->readp,out_frames);
 #endif
 		memcpy(obuf + oframes * BYTES_PER_FRAME, outputbuf->readp, out_frames * BYTES_PER_FRAME);
 	} else {
-		memcpy(obuf + oframes * BYTES_PER_FRAME, silencebuf, out_frames * BYTES_PER_FRAME);
+		if(output.state==OUTPUT_RUNNING && !_buf_used(outputbuf))metric_hit(STARVE);
+        memcpy(obuf + oframes * BYTES_PER_FRAME, silencebuf, out_frames * BYTES_PER_FRAME);
 	}
 
 	// don't update visu if we don't have enough data in buffer (500 ms)
@@ -530,7 +626,7 @@ static void output_thread_i2s(void *arg) {
 	uint32_t timer_start = 0;
 	int discard = 0;
 	uint32_t fullness = gettime_ms();
-	bool synced;
+	bool synced=false;
 	output_state state = OUTPUT_OFF - 1;
         
 	while (running) {
@@ -559,8 +655,12 @@ static void output_thread_i2s(void *arg) {
 			}	
 		}
 		state = output.state;
-		
-		if (output.state == OUTPUT_OFF) {
+        if(output.state<=OUTPUT_STOPPED)slide.valid=false;
+        unsigned local=output_metric(LOCAL_MODE);
+        if(local && (state>OUTPUT_STOPPED || esp_timer_get_time()>=local_deadline || local_cursor>=30*local_rate)){
+            cancel_local();local=0;
+        }
+        if (output.state == OUTPUT_OFF && !local) {
 			UNLOCK;
 			if (isI2SStarted) {
 				__atomic_store_n(&isI2SStarted,false,__ATOMIC_RELAXED);
@@ -577,9 +677,16 @@ static void output_thread_i2s(void *arg) {
 		output.updated = gettime_ms();
 		output.frames_played_dmp = output.frames_played;
 		// try to estimate how much we have consumed from the DMA buffer (calculation is incorrect at the very beginning ...)
-		output.device_frames = dma_buf_frames - ((output.updated - fullness) * output.current_sample_rate) / 1000;
+		output.device_frames = queue_left(dma_buf_frames,output.updated-fullness,output.current_sample_rate);
+        unsigned rate=output.current_sample_rate;
+        metric_set(PCM_MS,rate?(unsigned)(((uint64_t)_buf_used(outputbuf)*1000)/(BYTES_PER_FRAME*rate)):0);
         // we'll try to produce iframes if we have any, but we might return less if outpuf does not have enough
-		_output_frames( iframes );
+		if(local){
+            discard=0;iframes=FRAME_BLOCK;oframes=FRAME_BLOCK;
+            local_pcm((ISAMPLE_T*)obuf,oframes,local_rate,local_cursor,30*local_rate,local==2);
+            local_cursor+=oframes;
+            metric_set(LOCAL_SEC,30-local_cursor/local_rate);
+        }else _output_frames( iframes );
 		// oframes must be a global updated by the write callback
 		output.frames_in_process = oframes;
               						
@@ -616,7 +723,7 @@ static void output_thread_i2s(void *arg) {
 		} 
 
 		// this does not work well as set_sample_rates resets the fifos (and it's too early)
-		if (i2s_config.sample_rate != output.current_sample_rate) {
+		if (!local && i2s_config.sample_rate != output.current_sample_rate) {
 			LOG_INFO("changing sampling rate %u to %u", i2s_config.sample_rate, output.current_sample_rate);
 			if (synced) {
 			/* 				
@@ -633,7 +740,9 @@ static void output_thread_i2s(void *arg) {
 		}
 		
 		// run equalizer
-		equalizer_process(obuf, oframes * BYTES_PER_FRAME);
+		if(!local)equalizer_process(obuf, oframes * BYTES_PER_FRAME);
+        bytes=0;
+        read_tx_events();
 
 		// we assume that here we have been able to entirely fill the DMA buffers
 		if (spdif.enabled) {
@@ -649,15 +758,16 @@ static void output_thread_i2s(void *arg) {
 			}
 #if BYTES_PER_FRAME == 4		
 		} else if (i2s_config.bits_per_sample == 32) {  
-			i2s_write_expand(CONFIG_I2S_NUM, obuf, oframes * BYTES_PER_FRAME, 16, 32, &bytes, portMAX_DELAY);
+			if(i2s_write_expand(CONFIG_I2S_NUM, obuf, oframes * BYTES_PER_FRAME, 16, 32, &bytes, portMAX_DELAY)!=ESP_OK)metric_hit(WRITE_ERR);
 #endif			
 		} else {
-			i2s_write(CONFIG_I2S_NUM, obuf, oframes * BYTES_PER_FRAME, &bytes, portMAX_DELAY);
+			if(i2s_write(CONFIG_I2S_NUM, obuf, oframes * BYTES_PER_FRAME, &bytes, portMAX_DELAY)!=ESP_OK)metric_hit(WRITE_ERR);
 		}
 
 		fullness = gettime_ms();
 
 		if (bytes != oframes * BYTES_PER_FRAME) {
+            metric_hit(SHORT_WRITE);
 			LOG_WARN("I2S DMA Overflow! available bytes: %d, I2S wrote %d bytes", oframes * BYTES_PER_FRAME, bytes);
 		}
 		

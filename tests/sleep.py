@@ -62,6 +62,12 @@ int test(void){
  STEP(1102000,"ready",P_PAUSE);
  STEP(1282000,"ready",P_SLEEP);STEP(1283000,"ready",P_SLEEP);
  oled_touch();STEP(1284000,"ready",P_IDLE);
+ oled_test_blank(1);
+ STEP(1285000,"playing",P_SLEEP);
+ if(oled_test_seconds()!=119)return __LINE__;
+ STEP(1404000,"playing",P_PLAY);
+ oled_test_blank(1);STEP(1405000,"playing",P_SLEEP);
+ oled_test_blank(0);STEP(1405100,"playing",P_PLAY);
  return 0;
 }
 '''

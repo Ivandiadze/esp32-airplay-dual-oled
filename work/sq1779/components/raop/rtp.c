@@ -84,11 +84,11 @@ static log_level 	*loglevel = &raop_loglevel;
 #define RTP_SYNC	(0x01)
 #define NTP_SYNC	(0x02)
 
-#define RESEND_TO	250
+#define RESEND_TO 100
 
 enum { DATA = 0, CONTROL, TIMING };
 
-static const u8_t silence_frame[MAX_PACKET] = { 0 };
+
 uint32_t buffer_frames = ((150 * RAOP_SAMPLE_RATE * 2) / (352 * 100));
 
 typedef u16_t seq_t;
@@ -115,6 +115,8 @@ typedef struct rtp_s {
 	bool decrypt;
 	u8_t *decrypt_buf;
 	u32_t frame_size, frame_duration;
+    s16_t tail_pcm[2];
+    bool fade_next;
 	u32_t in_frames, out_frames;
 	struct in_addr host;
 	struct sockaddr_in rtp_host;
@@ -155,8 +157,29 @@ typedef struct rtp_s {
 	raop_cmd_cb_t cmd_cb;
 } rtp_t;
 
-
 #define BUFIDX(seqno) ((seq_t)(seqno) % buffer_frames)
+extern void audio_event(unsigned,unsigned) __attribute__((weak));
+// Boot totals survive pauses and reconnects. Never expose a session pointer to HTTP.
+enum { D_GAPS, D_LATE, D_SILENCE, D_DROP, D_DECODE, D_RECOVER, D_READY, D_CAP, D_COUNT };
+static unsigned diag[D_COUNT];
+static void count_audio(unsigned key,unsigned n) {
+    __atomic_fetch_add(&diag[key],n,__ATOMIC_RELAXED);
+    if(audio_event && key<=D_DECODE)audio_event(key,n);
+}
+unsigned airplay_metric(unsigned key) {
+    return key<D_COUNT?__atomic_load_n(&diag[key],__ATOMIC_RELAXED):0;
+}
+// Sample decoded packets under the existing audio mutex, about four times a second.
+static void sample_queue(rtp_t *ctx) {
+    unsigned span=buffered_span(ctx->ab_read,ctx->ab_write,buffer_frames),ready=0;
+    for(unsigned i=0;i<span;i++) ready+=!!ctx->audio_buffer[BUFIDX((seq_t)(ctx->ab_read+i))].ready;
+    __atomic_store_n(&diag[D_READY],ready,__ATOMIC_RELAXED);
+    __atomic_store_n(&diag[D_CAP],buffer_frames,__ATOMIC_RELAXED);
+}
+// End audio metrics
+
+
+
 static void 	buffer_alloc(abuf_t *audio_buffer, int size, uint8_t *buf, size_t buf_size);
 static void 	buffer_release(abuf_t *audio_buffer);
 static void 	buffer_reset(abuf_t *audio_buffer);
@@ -523,7 +546,8 @@ static void buffer_put_packet(rtp_t *ctx, seq_t seqno, unsigned rtptime, bool fi
 	}
 
 	if (ctx->state == RTP_WAIT) {
-		ctx->ab_write = seqno - 1;
+		ctx->tail_pcm[0]=ctx->tail_pcm[1]=0;ctx->fade_next=false;
+        ctx->ab_write = seqno - 1;
 		ctx->ab_read = ctx->ab_write + 1;
         ctx->resent_req = ctx->resent_rec = ctx->silent_frames = ctx->discarded = 0;
 		if (ctx->first_seqno != -1 || __atomic_load_n(&ctx->paused, __ATOMIC_ACQUIRE)) {
@@ -569,6 +593,7 @@ static void buffer_put_packet(rtp_t *ctx, seq_t seqno, unsigned rtptime, bool fi
 		ctx->ab_write = seqno;
 		LOG_SDEBUG("packet expected seqno:%hu rtptime:%u (W:%hu R:%hu)", seqno, rtptime, ctx->ab_write, ctx->ab_read);
 	} else if (seq_order(ctx->ab_write, seqno)) {
+        count_audio(D_GAPS,(seq_t)(seqno-ctx->ab_write-1));
 		// newer than expected
 		if ((seq_t)(seqno - ctx->ab_read) >= buffer_frames ||
 		    (ctx->latency && seq_order(ctx->latency / ctx->frame_size, seqno - ctx->ab_write - 1))) {
@@ -577,7 +602,7 @@ static void buffer_put_packet(rtp_t *ctx, seq_t seqno, unsigned rtptime, bool fi
             ctx->ab_read = seqno;
 		} else {
             // request re-send missed frames and evaluate resent date as a whole *after*
-            if (ctx->state == RTP_PLAY) rtp_request_resend(ctx, ctx->ab_write + 1, seqno-1);
+            bool requested=ctx->state==RTP_PLAY && rtp_request_resend(ctx,ctx->ab_write+1,seqno-1);
 
             // resend date is after all requests have been sent
             u32_t now = gettime_ms();
@@ -585,8 +610,9 @@ static void buffer_put_packet(rtp_t *ctx, seq_t seqno, unsigned rtptime, bool fi
             // set expected timing of missed frames for buffer_push_packet and set last_resend date
             for (seq_t i = ctx->ab_write + 1; seq_order(i, seqno); i++) {
                 ctx->audio_buffer[BUFIDX(i)].ready = false;
+                ctx->audio_buffer[BUFIDX(i)].missed = 0;
                 ctx->audio_buffer[BUFIDX(i)].rtptime = rtptime - (seq_t)(seqno-i)*ctx->frame_size;
-                ctx->audio_buffer[BUFIDX(i)].last_resend = now;
+                ctx->audio_buffer[BUFIDX(i)].last_resend = requested?now:now-RESEND_TO;
             }
             LOG_DEBUG("[%p]: packet newer seqno:%hu rtptime:%u (W:%hu R:%hu)", ctx, seqno, rtptime, ctx->ab_write, ctx->ab_read);
         }
@@ -598,6 +624,7 @@ static void buffer_put_packet(rtp_t *ctx, seq_t seqno, unsigned rtptime, bool fi
 		LOG_DEBUG("[%p]: packet recovered seqno:%hu rtptime:%u (W:%hu R:%hu)", ctx, seqno, rtptime, ctx->ab_write, ctx->ab_read);
 	} else {
         // too late
+        if (abuf->missed && abuf->rtptime==rtptime) count_audio(D_LATE,1);
 		if (abuf->missed) LOG_INFO("[%p]: packet too late seqno:%hu rtptime:%u (W:%hu R:%hu)", ctx, seqno, rtptime, ctx->ab_write, ctx->ab_read);
         abuf = NULL;
 	}
@@ -608,12 +635,16 @@ static void buffer_put_packet(rtp_t *ctx, seq_t seqno, unsigned rtptime, bool fi
 	}
 
 	if (abuf) {
-		abuf->len = alac_decode(ctx, abuf->data, data, len);
+		bool recovered = !abuf->ready && seqno!=ctx->ab_write;
+        abuf->len = alac_decode(ctx, abuf->data, data, len);
 		abuf->ready = abuf->len != 0;
+        if(!abuf->ready){abuf->last_resend=gettime_ms()-RESEND_TO;count_audio(D_DECODE,1);}
+        else if(recovered) count_audio(D_RECOVER,1);
         abuf->missed = 0;
 		// this is the local rtptime when this frame is expected to play
 		abuf->rtptime = rtptime;
 		buffer_push_packet(ctx);
+        if((ctx->in_frames & 31)==1) sample_queue(ctx);
 
 #ifdef __RTP_STORE
 		fwrite(data, len, 1, ctx->rtpIN);
@@ -625,6 +656,48 @@ static void buffer_put_packet(rtp_t *ctx, seq_t seqno, unsigned rtptime, bool fi
 }
 
 /*---------------------------------------------------------------------------*/
+// Packet repair. Called with ab_mutex held. No allocation or blocking retries.
+extern unsigned pcm_queue_ms(void) __attribute__((weak));
+static void retry_gaps(rtp_t *ctx,u32_t now){
+    // Leave the newest slot alone until a later packet proves a gap.
+    unsigned span=(seq_t)(ctx->ab_write-ctx->ab_read);
+    if(span>buffer_frames)return;
+    if(span>64)span=64;
+    unsigned sent=0,limit=buffer_frames/2;
+    if(limit>16)limit=16;
+    if(!limit)return;
+    for(unsigned i=0;i<span && sent<2;){
+        unsigned start=i;
+        while(i<span && i-start<limit){
+            abuf_t *f=&ctx->audio_buffer[BUFIDX((seq_t)(ctx->ab_read+i))];
+            if(f->ready || (u32_t)(now-f->last_resend)<RESEND_TO)break;
+            f->last_resend=now;
+            i++;
+        }
+        if(i==start){i++;continue;}
+        if(!rtp_request_resend(ctx,(seq_t)(ctx->ab_read+start),(seq_t)(ctx->ab_read+i-1)))break;
+        sent++;
+    }
+}
+static void emit_pcm(rtp_t *ctx,abuf_t *frame,u32_t at,bool substitute){
+    unsigned frames=substitute?ctx->frame_size:frame->len/4;
+    s16_t *p=frame->data;
+    if(!frames || frames>ctx->frame_size)return;
+    unsigned fade=frames<64?frames:64;
+    if(substitute){
+        // The vacant slot already owns a full PCM block. Preserve its duration.
+        memset(p,0,frames*4);
+        for(unsigned i=0;i<fade;i++)for(unsigned c=0;c<2;c++)
+            p[2*i+c]=(int)ctx->tail_pcm[c]*(int)(fade-i-1)/(int)fade;
+    }else if(ctx->fade_next){
+        for(unsigned i=0;i<fade;i++)for(unsigned c=0;c<2;c++)
+            p[2*i+c]=(int)p[2*i+c]*(int)(i+1)/(int)fade;
+    }
+    ctx->tail_pcm[0]=p[2*frames-2];ctx->tail_pcm[1]=p[2*frames-1];
+    ctx->fade_next=substitute;
+    ctx->data_cb((const u8_t*)p,frames*4,at);
+}
+// End packet repair
 // push as many frames as possible through callback
 static void buffer_push_packet(rtp_t *ctx) {
 	abuf_t *curframe = NULL;
@@ -632,6 +705,8 @@ static void buffer_push_packet(rtp_t *ctx) {
 
 	// not ready to play yet
 	if (ctx->state != RTP_PLAY || ctx->synchro.status != (RTP_SYNC | NTP_SYNC)) return;
+    // Leave time for the DMA and a scheduler delay when the PCM queue runs low.
+    if(!ctx->start_pending && pcm_queue_ms && pcm_queue_ms()<180 && hold<350)hold=350;
 
 	// there is always at least one frame in the buffer
 	do {
@@ -649,19 +724,21 @@ static void buffer_push_packet(rtp_t *ctx) {
 		if ((s32_t)(now - playtime) > 0 || ctx->start_pending) {
 			LOG_DEBUG("[%p]: discarded frame now:%u missed by:%d (W:%hu R:%hu)", ctx, now, now - playtime, ctx->ab_write, ctx->ab_read);
 			ctx->discarded++;
+            if(!ctx->start_pending){ctx->fade_next=true;count_audio(D_DROP,1);}
 			curframe->ready = 0;
 		} else if (playtime - now <= hold) {
 			if (curframe->ready) {
-				ctx->data_cb((const u8_t*) curframe->data, curframe->len, playtime);
+				emit_pcm(ctx,curframe,playtime,false);
 				curframe->ready = 0;
 			} else {
 				LOG_DEBUG("[%p]: created zero frame (W:%hu R:%hu)", ctx, ctx->ab_write, ctx->ab_read);
-				ctx->data_cb(silence_frame, ctx->frame_size * 4, playtime);
+				emit_pcm(ctx,curframe,playtime,true);
 				ctx->silent_frames++;
+                count_audio(D_SILENCE,1);
                 curframe->missed = 1;
 			}
 		} else if (curframe->ready) {
-			ctx->data_cb((const u8_t*) curframe->data, curframe->len, playtime);
+			emit_pcm(ctx,curframe,playtime,false);
 			curframe->ready = 0;
 		} else {
 			break;
@@ -681,23 +758,7 @@ static void buffer_push_packet(rtp_t *ctx) {
 
 	LOG_SDEBUG("playtime %u %d [W:%hu R:%hu] %d", playtime, playtime - now, ctx->ab_write, ctx->ab_read, curframe->ready);
 
-    // try to request resend missing packet in order, explore up to 32 frames
-    for (int step = max((ctx->ab_write - ctx->ab_read + 1) / 32, 1),
-         i = 0, first = 0;
-         seq_order(ctx->ab_read + i, ctx->ab_write); i += step) {
-
-        abuf_t* frame = ctx->audio_buffer + BUFIDX(ctx->ab_read + i);
-
-        // stop when we reach a ready frame or a recent pending resend
-        if (first && (frame->ready || now - frame->last_resend <= RESEND_TO)) {
-            if (!rtp_request_resend(ctx, first, ctx->ab_read + i - 1)) break;
-            first = 0;
-            i += step - 1;
-        } else if (!frame->ready && now - frame->last_resend > RESEND_TO) {
-            if (!first) first = ctx->ab_read + i;
-            frame->last_resend = now;
-        }
-    }
+    retry_gaps(ctx,now);
 }
 
 
@@ -732,7 +793,12 @@ static void rtp_thread_func(void *arg) {
 		for (i = 0; i < 3; i++)	{ FD_SET(ctx->rtp_sockets[i].sock, &fds); }
 
 		if (select(sock + 1, &fds, NULL, NULL, &timeout) <= 0) {
-            // RTSP owns session timeouts, including paused sessions.
+            // Service a known gap even if the original resend was lost and input stalled.
+            pthread_mutex_lock(&ctx->ab_mutex);
+            if(ctx->state==RTP_PLAY && !ctx->wait_record && !ctx->start_pending &&
+               seq_order(ctx->ab_read,ctx->ab_write) && !ctx->audio_buffer[BUFIDX(ctx->ab_read)].ready)
+                buffer_push_packet(ctx);
+            pthread_mutex_unlock(&ctx->ab_mutex);
             continue;
         }
 

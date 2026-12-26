@@ -990,24 +990,39 @@ esp_err_t messages_get_handler(httpd_req_t *req){
 	return ESP_OK;
 }
 
+extern void oled_test_blank(int) __attribute__((weak));
+esp_err_t oled_test_handler(httpd_req_t *req) {
+    char action[8];
+    if(!oled_test_blank || req->content_len ||
+       httpd_req_get_hdr_value_str(req,"X-OLED",action,sizeof action)!=ESP_OK ||
+       (strcmp(action,"off") && strcmp(action,"on")))
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Expected on or off");
+    oled_test_blank(!strcmp(action,"off"));
+    return httpd_resp_send(req,"{}",2);
+}
+
+extern int request_local_audio(unsigned) __attribute__((weak));
+esp_err_t local_audio_handler(httpd_req_t *req) {
+    char action[12];
+    if(!request_local_audio || req->content_len ||
+       httpd_req_get_hdr_value_str(req,"X-OLED",action,sizeof action)!=ESP_OK)
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Bad request");
+    int mode=!strcmp(action,"stop")?0:!strcmp(action,"silence")?1:!strcmp(action,"tone")?2:-1;
+    if(mode<0)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Unknown test");
+    if(!request_local_audio(mode)){
+        httpd_resp_set_status(req,"409 Conflict");
+        return httpd_resp_sendstr(req,"Stop playback and disconnect AirPlay before testing");
+    }
+    return httpd_resp_sendstr(req,"{}");
+}
+
 esp_err_t diagnostics_get_handler(httpd_req_t *req) {
-    static const char page[] =
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<title>AirPlay diagnostics</title><style>body{background:#101820;color:#eef6fa;font:17px system-ui;"
-        "max-width:32rem;margin:8vh auto;padding:1rem}pre{line-height:2;color:#65e8ff;white-space:pre-wrap}</style>"
-        "<h2>AirPlay diagnostics</h2><a href='/account' style='color:white'>Password / logout</a><pre id=values>Connecting...</pre><a style='color:white' href='/'>Settings</a>"
-        "<script>const out=document.getElementById('values');async function poll(){try{"
-        "const r=await fetch('/status.json',{cache:'no-store',signal:AbortSignal.timeout(6000)});"
-        "if(!r.ok)throw Error();const v=await r.json();out.textContent="
-        "['Firmware  '+v.version,'Uptime  '+v.uptime_s+' s','Last reset  '+v.reset_reason,"
-        "'AirPlay  '+(v.airplay_state||'off'),'Last session end  '+(v.airplay_last_end||'-'),"
-        "'Build  '+v.build_date,'IP / RSSI  '+v.ip+' / '+v.rssi,'Free RAM / PSRAM  '+v.internal_free+' / '+v.psram_free,"
-        "'Gain Q16 / mute / I2S  '+v.gain_q16+' / '+v.muted+' / '+v.i2s,'NTP / OLED  '+v.ntp_synced+' / '+v.oled,"
-        "'Reconnects  '+v.reconnects,'Recent  '+v.events,'Disconnects  '+(v.disconnect_count||0)].join('\\n')"
-        "}catch(e){out.textContent='Receiver unavailable. Retrying...'}finally{setTimeout(poll,4000)}}poll()</script>";
+    extern const char *audio_diagnostics_page(void) __attribute__((weak));
+    const char *page=audio_diagnostics_page?audio_diagnostics_page():
+        "<!doctype html><title>Recovery</title>Audio diagnostics are available after exiting Recovery. <a href='/'>Settings</a>";
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, page, sizeof(page) - 1);
+    return httpd_resp_sendstr(req, page);
 }
 
 esp_err_t status_get_handler(httpd_req_t *req){

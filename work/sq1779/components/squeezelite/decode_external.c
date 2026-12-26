@@ -263,6 +263,8 @@ static bool raop_sink_cmd_handler(raop_event_t event, va_list args)
 
 			int correction = sync_correction(&raop_sync.window, error);
 			if (correction) {
+                extern void note_airplay_sync(int) __attribute__((weak));
+                if(note_airplay_sync)note_airplay_sync(correction);
 				// A stale timestamp must not request an unbounded pause or skip.
 				if (correction > 2000) correction = 2000;
 				if (correction < -2000) correction = -2000;

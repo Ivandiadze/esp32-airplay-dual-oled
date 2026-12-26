@@ -28,3 +28,4 @@ components/wifi-manager/network_status.c
 components/wifi-manager/network_wifi.c
 components/wifi-manager/wifi_manager_http_server.c
 main/esp_app_main.c
+components/squeezelite/diagnostic_page.h

@@ -13,6 +13,9 @@
 
 #include <time.h>
 #include "esp_heap_caps.h"
+extern unsigned output_metric(unsigned) __attribute__((weak));
+extern unsigned airplay_metric(unsigned) __attribute__((weak));
+extern int oled_test_seconds(void) __attribute__((weak));
 extern unsigned airplay_gain(void) __attribute__((weak));
 extern int airplay_i2s_active(void) __attribute__((weak));
 extern unsigned airplay_reconnects(void) __attribute__((weak));
@@ -137,6 +140,37 @@ char* network_status_alloc_get_ip_info_json() {
         cjson_update_string(&ip_info_cjson,"build_date",__DATE__ " " __TIME__);
     cjson_update_number(&ip_info_cjson,"internal_free",heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
     cjson_update_number(&ip_info_cjson,"psram_free",heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    wifi_ap_record_t live;
+    if(esp_wifi_sta_get_ap_info(&live)==ESP_OK)
+        cjson_update_number(&ip_info_cjson,"rssi",live.rssi);
+    else cJSON_DeleteItemFromObjectCaseSensitive(ip_info_cjson,"rssi");
+    extern void audio_history(char*,size_t) __attribute__((weak));
+    if(audio_history){
+        char *history=malloc(1024);
+        if(history){
+            audio_history(history,1024);
+            cjson_update_string(&ip_info_cjson,"audio_log",history);
+            free(history);
+        }
+    }
+    if(output_metric){
+        static const char *names[]={"pcm_ms","pcm_empty","tx_short","tx_error","dma_error","tx_overflow","sync_skip","sync_pause","gain_changes","test_mode","test_s"};
+        unsigned count=sizeof(names)/sizeof(*names);
+        for(unsigned i=0;i<count;i++){
+            cjson_update_number(&ip_info_cjson,names[i],output_metric(i));
+            if(i>=1 && i<=8){
+                char field[32];
+                snprintf(field,sizeof field,"%s_at",names[i]);
+                cjson_update_number(&ip_info_cjson,field,output_metric(i+count));
+            }
+        }
+    }
+    if(airplay_metric){
+        static const char *keys[]={"rtp_gaps","rtp_late","rtp_silence","rtp_dropped","rtp_decode","rtp_recovered","rtp_ready","rtp_capacity"};
+        for(unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++)
+            cjson_update_number(&ip_info_cjson,keys[i],airplay_metric(i));
+    }
+    if(oled_test_seconds)cjson_update_number(&ip_info_cjson,"oled_off_s",oled_test_seconds());
     if(airplay_gain){
         unsigned gain=airplay_gain();
         cjson_update_number(&ip_info_cjson,"gain_q16",gain);

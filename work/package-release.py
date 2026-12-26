@@ -11,7 +11,7 @@ def checked(name, capacity):
 boot=checked('bootloader/bootloader.bin',0x8000)
 recovery=checked('recovery.bin',0x140000)
 app=checked('squeezelite.bin',0x2a0000)
-if not app[48:80].startswith(b'1.3.0-') or app!=(out/'airplay-1.3.0.bin').read_bytes():
+if not app[48:80].startswith(b'1.3.3-') or app!=(out/'airplay-1.3.3.bin').read_bytes():
     raise ValueError('Application version')
 pt=(build/'partition_table/partition-table.bin').read_bytes()
 entries={struct.unpack_from('<HBBII',pt,i) for i in range(0,len(pt)-31,32)}
@@ -24,9 +24,9 @@ image=bytearray(b'\xff'*(0x150000+len(app)))
 for offset,part in [(0,boot),(0x8000,pt),(0xd000,ota),(0x10000,recovery),(0x150000,app)]:
     image[offset:offset+len(part)]=part
 if image[0x9000:0xd000]!=b'\xff'*0x4000: raise ValueError('NVS must be erased')
-factory=out/'airplay-1.3.0-factory.bin'
+factory=out/'airplay-1.3.3-factory.bin'
 factory.write_bytes(image)
-files=[factory,out/'airplay-1.3.0.bin']
+files=[factory,out/'airplay-1.3.3.bin']
 sums=''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+f.name+'\n' for f in files)
 (out/'SHA256SUMS.txt').write_text(sums)
 print(sums)
